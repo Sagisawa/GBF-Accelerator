@@ -3264,8 +3264,8 @@ func buildTransientCacheItem(ns, urlPath string, headers map[string]string, data
 	}
 	ct := headers["content-type"]
 	ce := headers["content-encoding"]
-	if !(len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b) && ce == "gzip" {
-		ce = ""
+	if norm, ok := cache.NormalizeContentEncoding(data, ce); ok {
+		ce = norm
 	}
 	etag := headers["etag"]
 	lastMod := headers["last-modified"]

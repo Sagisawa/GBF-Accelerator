@@ -1014,10 +1014,11 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 		if etag == "" {
 			etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 		}
+		ce := ensureEncodingFromBody(filePath, meta.contentEncoding)
 		return &CacheItem{
 			Key:             ramKey,
 			ContentType:     ct,
-			ContentEncoding: meta.contentEncoding,
+			ContentEncoding: ce,
 			ETag:            etag,
 			LastModified:    meta.lastModified,
 			Size:            size,
@@ -1058,6 +1059,7 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 	if etag == "" {
 		etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 	}
+	ce := ensureEncodingFromBody(filePath, meta.ContentEncoding)
 
 	// Populate in-memory index for future fast lookups only if opToken is still valid
 	m.persistMu.RLock()
@@ -1080,7 +1082,7 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 		mtimeNano:       mtimeNano,
 		size:            size,
 		contentType:     contentType,
-		contentEncoding: meta.ContentEncoding,
+		contentEncoding: ce,
 		etag:            etag,
 		lastModified:    meta.LastModified,
 		exists:          true,
@@ -1093,7 +1095,7 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 	return &CacheItem{
 		Key:             ramKey,
 		ContentType:     contentType,
-		ContentEncoding: meta.ContentEncoding,
+		ContentEncoding: ce,
 		ETag:            etag,
 		LastModified:    meta.LastModified,
 		Size:            size,
@@ -1727,13 +1729,15 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 		etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 	}
 
-	// Check gzip signature
-	if len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
-		contentEncoding = "gzip"
-	} else if contentEncoding == "gzip" {
-		// Strip misleading gzip encoding from decompressed plaintext to prevent ERR_CONTENT_DECODING_FAILED
-		contentEncoding = ""
+	// Align the persisted encoding tag with the actual body. An entry whose bytes
+	// contradict its tag is treated as corrupt and evicted so a bad write can never
+	// keep serving an undecodable asset.
+	normalizedCE, ceOK := NormalizeContentEncoding(data, contentEncoding)
+	if !ceOK {
+		m.deleteDiskMeta(ramKey)
+		return nil, fmt.Errorf("cache entry encoding conflict: %s", filePath)
 	}
+	contentEncoding = normalizedCE
 
 	if needsIndexSave || !extVerified {
 		m.persistMu.RLock()
@@ -1896,6 +1900,93 @@ func getHeader(h map[string]string, key string) string {
 	return ""
 }
 
+// NormalizeContentEncoding aligns the declared Content-Encoding with the actual
+// body encoding so a cache entry can never pair compressed bytes with an empty or
+// mismatched tag. It inspects only the first 4 bytes (magic number) and never
+// decompresses, recompresses, or mutates the payload.
+//
+// The second return value is false when the body magic number contradicts a
+// non-empty declaration (for example a gzip stream declared as "br"). Callers must
+// refuse to cache such a response instead of persisting an undecodable entry.
+//
+// Recognized encodings are gzip (1f 8b) and zstd (28 b5 2f fd). Brotli has no
+// stable magic number and is therefore passed through unchanged; plaintext
+// declared as gzip keeps the historical "already decompressed" behavior.
+func NormalizeContentEncoding(data []byte, ce string) (string, bool) {
+	isGzip := len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b
+	isZstd := len(data) >= 4 && data[0] == 0x28 && data[1] == 0xb5 && data[2] == 0x2f && data[3] == 0xfd
+
+	// Fast path: the common case (lowercase tag from upstream) needs no allocation.
+	switch {
+	case isGzip && (ce == "" || ce == "gzip"):
+		if ce == "" {
+			return "gzip", true
+		}
+		return ce, true
+	case isZstd && (ce == "" || ce == "zstd"):
+		if ce == "" {
+			return "zstd", true
+		}
+		return ce, true
+	case !isGzip && !isZstd && ce != "gzip":
+		return ce, true
+	}
+
+	norm := strings.ToLower(strings.TrimSpace(ce))
+	switch {
+	case isGzip:
+		if norm == "" {
+			return "gzip", true
+		}
+		if norm == "gzip" {
+			return norm, true
+		}
+		return norm, false
+	case isZstd:
+		if norm == "" {
+			return "zstd", true
+		}
+		if norm == "zstd" {
+			return norm, true
+		}
+		return norm, false
+	default:
+		if norm == "gzip" {
+			if looksLikePlaintext(data) {
+				// Already decompressed plaintext mislabeled as gzip.
+				return "", true
+			}
+			// Declared gzip but bytes are neither gzip nor plaintext: the tag cannot
+			// be trusted, so refuse to cache instead of serving an undecodable body.
+			return norm, false
+		}
+		return norm, true
+	}
+}
+
+// looksLikePlaintext reports whether the leading bytes look like an uncompressed
+// text asset. A single-byte check is not enough because a brotli stream can begin
+// with a printable byte (e.g. 0x21); instead we require at least 85% of the first
+// 32 bytes to be printable ASCII or whitespace, which real JS/CSS/JSON comfortably
+// satisfies while compressed streams do not.
+func looksLikePlaintext(data []byte) bool {
+	n := len(data)
+	if n == 0 {
+		return true
+	}
+	if n > 32 {
+		n = 32
+	}
+	printable := 0
+	for i := 0; i < n; i++ {
+		b := data[i]
+		if b == 0x09 || b == 0x0a || b == 0x0d || (b >= 0x20 && b <= 0x7e) {
+			printable++
+		}
+	}
+	return printable*100 >= n*85
+}
+
 func (m *Manager) saveRAMInternal(ns, urlPath string, headers map[string]string, data []byte, isProbation bool, validated bool) (*CacheItem, string, string, uint64, opToken, bool) {
 	m.persistMu.RLock()
 	defer m.persistMu.RUnlock()
@@ -1915,9 +2006,11 @@ func (m *Manager) saveRAMInternal(ns, urlPath string, headers map[string]string,
 		return nil, "", "", 0, opToken{}, false
 	}
 
-	ce := getHeader(headers, "content-encoding")
-	if !(len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b) && ce == "gzip" {
-		ce = ""
+	ce, ceOK := NormalizeContentEncoding(data, getHeader(headers, "content-encoding"))
+	if !ceOK {
+		// Body bytes contradict the declared Content-Encoding; caching this response
+		// would produce an undecodable entry (e.g. gzip bytes with no gzip tag).
+		return nil, "", "", 0, opToken{}, false
 	}
 	etag := getHeader(headers, "etag")
 	if etag == "" {
@@ -2156,9 +2249,9 @@ func (m *Manager) saveToDiskWithNSAndToken(ns, cleanKey, filePath string, header
 		return false
 	}
 
-	ce := getHeader(headers, "content-encoding")
-	if !(len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b) && ce == "gzip" {
-		ce = ""
+	ce, ceOK := NormalizeContentEncoding(data, getHeader(headers, "content-encoding"))
+	if !ceOK {
+		return false
 	}
 	etag := getHeader(headers, "etag")
 	if etag == "" {
@@ -2833,6 +2926,81 @@ type SlimProgress struct {
 	Done         bool   `json:"done"`
 }
 
+// readRootHead reads at most n leading bytes of rel through the confined root,
+// returning whatever is available for short files.
+func readRootHead(root *os.Root, rel string, n int) ([]byte, error) {
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	read, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, err
+	}
+	return buf[:read], nil
+}
+
+// ensureEncodingFromBody backfills a missing Content-Encoding by reading only the
+// leading magic bytes. Metadata fast paths must never return an empty tag for a
+// compressed body, otherwise the proxy serves an undecodable stream. When the tag
+// is already present no file I/O happens.
+func ensureEncodingFromBody(filePath, ce string) string {
+	if ce != "" {
+		return ce
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ce
+	}
+	defer f.Close()
+	var head [4]byte
+	n, err := io.ReadFull(f, head[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return ce
+	}
+	if n == 0 {
+		return ce
+	}
+	if norm, ok := NormalizeContentEncoding(head[:n], ce); ok {
+		return norm
+	}
+	return ce
+}
+
+// auditEncodingTag compares the persisted Content-Encoding tag with the body magic.
+// conflict=true means the body contradicts a non-empty tag and the entry must be
+// evicted; repairedCE!="" means the tag was missing or wrong while the body is
+// intact, and the .ext has been rewritten in place.
+func (m *Manager) auditEncodingTag(root *os.Root, rel, absPath string) (conflict bool, repairedCE string) {
+	head, err := readRootHead(root, rel, 32)
+	if err != nil || len(head) == 0 {
+		return false, ""
+	}
+	extBytes, err := root.ReadFile(rel + ".ext")
+	if err != nil {
+		return false, ""
+	}
+	meta, ok := parseExtFile(extBytes)
+	if !ok {
+		return false, ""
+	}
+	norm, ok := NormalizeContentEncoding(head, meta.ContentEncoding)
+	if !ok {
+		return true, ""
+	}
+	if norm != meta.ContentEncoding {
+		meta.ContentEncoding = norm
+		meta.AccessTime = time.Now().Unix()
+		if err := writeDiskExtFile(absPath, meta); err != nil {
+			return false, ""
+		}
+		return false, norm
+	}
+	return false, ""
+}
+
 func (m *Manager) AuditAndRepairWithProgress(progressCb func(p AuditProgress), cancelCh <-chan struct{}) map[string]interface{} {
 	if err := m.ValidateDestructiveCacheDir(); err != nil {
 		return map[string]interface{}{
@@ -2863,6 +3031,7 @@ func (m *Manager) AuditAndRepairWithProgress(progressCb func(p AuditProgress), c
 	scanned, corrupted, healthy, skipped := 0, 0, 0, 0
 	unverifiedCorrupted := 0
 	tempFilesRemoved := 0
+	encodingRepaired := 0
 	cancelled := false
 	emitProgress := func(done bool) {
 		if progressCb != nil {
@@ -2961,6 +3130,19 @@ func (m *Manager) AuditAndRepairWithProgress(progressCb func(p AuditProgress), c
 		}
 
 		isBad := walkInfo.Size() == 0 || !IsValidCacheFile(p, "", p)
+
+		// CE/body consistency is orthogonal to content corruption: a structurally
+		// valid asset can still carry a missing or contradictory Content-Encoding
+		// tag, which would be served as an undecodable stream. Enforce the same
+		// invariant here that the write and load paths enforce.
+		if !isBad {
+			if conflict, repairedCE := m.auditEncodingTag(root, rel, p); conflict {
+				isBad = true
+			} else if repairedCE != "" {
+				encodingRepaired++
+			}
+		}
+
 		if isBad {
 			m.persistMu.Lock()
 			shard, canonKey := m.tokenShardFor(ns, cleanKey)
@@ -3000,6 +3182,7 @@ func (m *Manager) AuditAndRepairWithProgress(progressCb func(p AuditProgress), c
 		"scanned": scanned, "healthy": healthy, "corrupted": corrupted,
 		"unverified_corrupted": unverifiedCorrupted,
 		"temp_files_removed":   tempFilesRemoved,
+		"encoding_repaired":    encodingRepaired,
 		"skipped":              skipped, "cancelled": cancelled, "ok": true,
 	}
 }
