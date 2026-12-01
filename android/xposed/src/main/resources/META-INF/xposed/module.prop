@@ -1,7 +1,7 @@
 name=GBF-ACC SkyLeap Module
 author=Sagisawa
-version=2.6.0
-versionCode=8
+version=2.6.1
+versionCode=9
 description=GBF-Accelerator Xposed Module for SkyLeap verification
 minApiVersion=100
 targetApiVersion=102
