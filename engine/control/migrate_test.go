@@ -25,6 +25,17 @@ func TestStandardCacheDir_Helpers(t *testing.T) {
 		if !isStandardCacheDir(stdDir) {
 			t.Errorf("expected isStandardCacheDir(%q) to be true", stdDir)
 		}
+		clientAppSupportDir := filepath.Join(home, "Library", "Application Support", "ClientApp", "cache")
+		if !isStandardCacheDir(clientAppSupportDir) {
+			t.Errorf("expected isStandardCacheDir(%q) to be true", clientAppSupportDir)
+		}
+		clientCachesDir := filepath.Join(home, "Library", "Caches", "ClientApp", "cache")
+		if !isStandardCacheDir(clientCachesDir) {
+			t.Errorf("expected isStandardCacheDir(%q) to be true", clientCachesDir)
+		}
+		if isStandardCacheDir(filepath.Join(home, "Library", "Application Support")) {
+			t.Errorf("expected isStandardCacheDir(Application Support root) to be false")
+		}
 		if isStandardCacheDir(filepath.Join(home, "Downloads", "some-cache")) {
 			t.Errorf("expected isStandardCacheDir(Downloads) to be false")
 		}

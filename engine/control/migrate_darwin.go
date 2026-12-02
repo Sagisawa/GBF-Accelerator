@@ -60,8 +60,12 @@ func isStandardCacheDir(cacheDir string) bool {
 		return false
 	}
 	clean := filepath.Clean(cacheDir)
-	for _, b := range []string{filepath.Join(home, "Library", "Application Support", "GBF-Accelerator"), filepath.Join(home, "Library", "Caches", "GBF-Accelerator")} {
-		if clean == b || strings.HasPrefix(clean, b+string(filepath.Separator)) {
+	for _, root := range []string{
+		filepath.Join(home, "Library", "Application Support"),
+		filepath.Join(home, "Library", "Caches"),
+	} {
+		rel, err := filepath.Rel(root, clean)
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return true
 		}
 	}
@@ -129,6 +133,8 @@ func validateCacheMigrationTree(root string) error {
 			if !hasMarker {
 				return fmt.Errorf("缓存根标记无效: %s", p)
 			}
+			return nil
+		} else if slashRel == cache.MetaIndexFileName {
 			return nil
 		} else if config.IsSystemJunk(filepath.Base(p)) || cache.IsAcceleratorTempFile(slashRel) || cache.IsAcceleratorQuarantineFile(slashRel) {
 			return nil

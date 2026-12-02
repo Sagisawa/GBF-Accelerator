@@ -107,8 +107,9 @@ func mockRename(corruptFile string, failRollback bool, failCalls ...int) func() 
 func TestValidateCacheTargetAndTree_Structural(t *testing.T) {
 	root := evalTempDir(t)
 	src := setupTestDir(t, root, "src_tree", true)
+	_ = os.WriteFile(filepath.Join(src, cache.MetaIndexFileName), []byte("GBFIDX01"), 0644)
 	if err := validateCacheMigrationTree(src); err != nil {
-		t.Fatalf("confirmed source tree should pass: %v", err)
+		t.Fatalf("confirmed source tree with meta index should pass: %v", err)
 	}
 	for _, tc := range []struct {
 		rel      string
@@ -117,6 +118,7 @@ func TestValidateCacheTargetAndTree_Structural(t *testing.T) {
 		wantFail bool
 	}{
 		{"assets/img/sp/ui/bare.png", testValidPNG, false, true}, {"personal_data/profile.png", testValidPNG, false, true},
+		{"assets/img/sp/ui/" + cache.MetaIndexFileName, []byte("GBFIDX01"), false, true},
 		{"assets/img/sp/ui/orphan.png.ext", []byte(`{"v":1}`), false, false}, {"assets/img/sp/ui/linked.png", nil, true, true},
 	} {
 		p := filepath.Join(src, tc.rel)
@@ -258,6 +260,33 @@ func TestHandleMigrateStandardCache_ModesAndPreflight(t *testing.T) {
 					if data, err := os.ReadFile(filepath.Join(tgtDir, tc.checkFile)); err != nil || (tc.fileContent != "" && string(data) != tc.fileContent) {
 						t.Fatalf("expected file %q content %q, got %q (err: %v)", tc.checkFile, tc.fileContent, string(data), err)
 					}
+				}
+			})
+		}
+	})
+
+	t.Run("MetaIndexPreserved", func(t *testing.T) {
+		for _, mode := range []string{"migrate", "overwrite"} {
+			t.Run(mode, func(t *testing.T) {
+				temp := evalTempDir(t)
+				srcDir := setupTestDir(t, temp, "src", true)
+				tgtDir := setupTestDir(t, temp, "tgt", mode == "overwrite")
+				metaPayload := []byte("GBFIDX01meta-index-payload")
+				_ = os.WriteFile(filepath.Join(srcDir, cache.MetaIndexFileName), metaPayload, 0644)
+				if mode == "overwrite" {
+					_ = os.WriteFile(filepath.Join(tgtDir, cache.MetaIndexFileName), []byte("GBFIDX01old-target"), 0644)
+				}
+				ctrl, cfgMgr, cacheMgr, _ := setupDarwinMigrationTestServer(t, srcDir, tgtDir)
+				code, res := execMigrateRequest(ctrl, []byte(fmt.Sprintf(`{"mode":%q}`, mode)))
+				if code != http.StatusOK || res["ok"] != true {
+					t.Fatalf("expected 200 ok=true, got %d (%v)", code, res)
+				}
+				if cfgMgr.Get().CacheDir != tgtDir || cacheMgr.GetCacheBase() != tgtDir {
+					t.Fatalf("expected cache dir switched to %q", tgtDir)
+				}
+				gotMeta, err := os.ReadFile(filepath.Join(tgtDir, cache.MetaIndexFileName))
+				if err != nil || !bytes.Equal(gotMeta, metaPayload) {
+					t.Fatalf("expected target %s preserved with %q, got %q (err: %v)", cache.MetaIndexFileName, metaPayload, gotMeta, err)
 				}
 			})
 		}
