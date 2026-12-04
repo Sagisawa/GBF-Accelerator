@@ -109,3 +109,37 @@ func TestEnumWindowsCallbackReuseNoExhaustion(t *testing.T) {
 	}
 }
 
+func TestBuildExplorerCmdLine(t *testing.T) {
+	tests := []struct {
+		flag string
+		path string
+		want string
+	}{
+		{
+			flag: "/n",
+			path: `D:\Program Files\Acgpower\cache\gbf\https`,
+			want: `explorer.exe /n,"D:\Program Files\Acgpower\cache\gbf\https"`,
+		},
+		{
+			flag: "/n",
+			path: `D:/Program Files/Acgpower/cache/gbf/https/`,
+			want: `explorer.exe /n,"D:\Program Files\Acgpower\cache\gbf\https"`,
+		},
+		{
+			flag: "/select",
+			path: `D:\gbf\GBF Accelerator Browser\data\cache\gbf\https\test.png`,
+			want: `explorer.exe /select,"D:\gbf\GBF Accelerator Browser\data\cache\gbf\https\test.png"`,
+		},
+	}
+
+	for _, tc := range tests {
+		if got := buildExplorerCmdLine(tc.flag, tc.path); got != tc.want {
+			t.Errorf("buildExplorerCmdLine(%q, %q) = %q, want %q", tc.flag, tc.path, got, tc.want)
+		}
+	}
+
+	cmd := newExplorerCommand("/n", `D:\Program Files\Acgpower\cache\gbf\https`)
+	if cmd.SysProcAttr == nil || cmd.SysProcAttr.CmdLine != `explorer.exe /n,"D:\Program Files\Acgpower\cache\gbf\https"` {
+		t.Fatalf("unexpected SysProcAttr.CmdLine: %#v", cmd.SysProcAttr)
+	}
+}

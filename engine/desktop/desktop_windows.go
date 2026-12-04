@@ -168,10 +168,24 @@ func activateExplorerWindow(hwnd uintptr) bool {
 	return ret != 0
 }
 
+func buildExplorerCmdLine(flag, targetPath string) string {
+	clean := filepath.Clean(strings.TrimSpace(targetPath))
+	clean = strings.ReplaceAll(clean, `"`, "")
+	return fmt.Sprintf(`explorer.exe %s,"%s"`, flag, clean)
+}
+
+func newExplorerCommand(flag, targetPath string) *exec.Cmd {
+	cmd := exec.Command("explorer.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: buildExplorerCmdLine(flag, targetPath),
+	}
+	return cmd
+}
+
 func openFolderNative(path string) error {
 	before := enumExplorerWindows()
 
-	cmd := exec.Command("explorer.exe", "/n,"+path)
+	cmd := newExplorerCommand("/n", path)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -204,7 +218,7 @@ func showInFolderNative(path string) error {
 	fi, err := os.Stat(path)
 	if err == nil && !fi.IsDir() {
 		before := enumExplorerWindows()
-		cmd := exec.Command("explorer.exe", "/select,"+path)
+		cmd := newExplorerCommand("/select", path)
 		if startErr := cmd.Start(); startErr != nil {
 			return startErr
 		}
