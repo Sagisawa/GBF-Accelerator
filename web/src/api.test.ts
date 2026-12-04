@@ -12,6 +12,9 @@ import {
   cancelCacheTask,
   migrateToStandardCache,
   CacheMigrationError,
+  openCacheFolder,
+  ApiError,
+  resolveCacheDirErrorKey,
 } from './api'
 import { HealthResponse, RepairResponse } from './types'
 
@@ -403,6 +406,68 @@ describe('cache breakdown & targeted management APIs', () => {
       expect(err.code).toBe('CACHE_MIGRATION_TARGET_NOT_EMPTY')
       expect(err.targetDir).toBe('/Users/test/Library/Application Support/GBF-Accelerator/cache')
       expect(err.message).toBe('Target directory not empty')
+    }
+  })
+})
+
+describe('cache directory ApiError & error key mapping', () => {
+  const originalFetch = globalThis.fetch
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  it('maps validation_code and code to localized cache directory error keys', () => {
+    expect(resolveCacheDirErrorKey({ code: 'CACHE_DIR_NOT_WRITABLE', validationCode: 'ERR_DIRECTORY_NOT_WRITABLE' })).toBe('toasts.cacheDirErrNotWritable')
+    expect(resolveCacheDirErrorKey({ validationCode: 'ERR_SYSTEM_DIRECTORY' })).toBe('toasts.cacheDirErrSystemDir')
+    expect(resolveCacheDirErrorKey({ validationCode: 'ERR_DRIVE_ROOT' })).toBe('toasts.cacheDirErrRootDir')
+    expect(resolveCacheDirErrorKey({ validationCode: 'ERR_USER_PROTECTED_DIRECTORY' })).toBe('toasts.cacheDirErrUserProtected')
+    expect(resolveCacheDirErrorKey({ code: 'CACHE_DIR_OPEN_FAILED' })).toBe('toasts.cacheDirErrOpenFailed')
+    expect(resolveCacheDirErrorKey({ message: 'invalid cache directory (ERR_DIRECTORY_NOT_WRITABLE): Access is denied' })).toBe('toasts.cacheDirErrNotWritable')
+    expect(resolveCacheDirErrorKey({ message: 'random failure' })).toBeNull()
+  })
+
+  it('throws ApiError with structured validationCode from applyConfig and openCacheFolder', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        ok: false,
+        code: 'CACHE_DIR_NOT_WRITABLE',
+        validation_code: 'ERR_DIRECTORY_NOT_WRITABLE',
+        error: 'Access is denied',
+      }),
+    }) as any
+
+    try {
+      await applyConfig({ cache_dir: 'D:\\Program Files\\Acgpower\\cache\\gbf\\https' })
+      expect.fail('should have thrown')
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(ApiError)
+      expect(err.code).toBe('CACHE_DIR_NOT_WRITABLE')
+      expect(err.validationCode).toBe('ERR_DIRECTORY_NOT_WRITABLE')
+    }
+
+    globalThis.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        ok: false,
+        code: 'CACHE_DIR_OPEN_FAILED',
+        error: 'Permission denied',
+      }),
+    }) as any
+
+    try {
+      await openCacheFolder()
+      expect.fail('should have thrown')
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(ApiError)
+      expect(err.code).toBe('CACHE_DIR_OPEN_FAILED')
     }
   })
 })

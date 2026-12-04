@@ -21,6 +21,54 @@ import {
 
 const BASE = ''
 
+export class ApiError extends Error {
+  code?: string
+  validationCode?: string
+  status?: number
+
+  constructor(message: string, opts?: { code?: string; validationCode?: string; status?: number }) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = opts?.code
+    this.validationCode = opts?.validationCode
+    this.status = opts?.status
+  }
+}
+
+const CACHE_DIR_VALIDATION_KEY_MAP: Record<string, string> = {
+  ERR_DIRECTORY_NOT_WRITABLE: 'toasts.cacheDirErrNotWritable',
+  CACHE_DIR_NOT_WRITABLE: 'toasts.cacheDirErrNotWritable',
+  ERR_SYSTEM_DIRECTORY: 'toasts.cacheDirErrSystemDir',
+  ERR_ROOT_DIRECTORY: 'toasts.cacheDirErrRootDir',
+  ERR_DRIVE_ROOT: 'toasts.cacheDirErrRootDir',
+  ERR_UNC_ROOT: 'toasts.cacheDirErrRootDir',
+  ERR_USER_PROTECTED_DIRECTORY: 'toasts.cacheDirErrUserProtected',
+  ERR_ANCESTOR_PROTECTED_DIRECTORY: 'toasts.cacheDirErrUserProtected',
+  CACHE_DIR_OPEN_FAILED: 'toasts.cacheDirErrOpenFailed',
+}
+
+export function resolveCacheDirErrorKey(err?: {
+  code?: string
+  validationCode?: string
+  validation_code?: string
+  message?: string
+} | null): string | null {
+  if (!err) return null
+  const candidates = [err.validationCode, err.validation_code, err.code]
+  for (const code of candidates) {
+    if (code && CACHE_DIR_VALIDATION_KEY_MAP[code]) {
+      return CACHE_DIR_VALIDATION_KEY_MAP[code]
+    }
+  }
+  const msg = err.message || ''
+  for (const [code, key] of Object.entries(CACHE_DIR_VALIDATION_KEY_MAP)) {
+    if (msg.includes(`(${code})`) || msg.includes(code)) {
+      return key
+    }
+  }
+  return null
+}
+
 export async function fetchHealth(): Promise<HealthResponse> {
   const res = await fetch(`${BASE}/api/health`)
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -79,7 +127,12 @@ export async function applyConfig(patch: Record<string, any>): Promise<ApplyConf
   })
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
   }
   const data: ApplyConfigResponse = await res.json()
   if (data.control_url && data.config?.control_port) {
@@ -144,7 +197,12 @@ export async function clearCache(ramOnly = false): Promise<any> {
   const res = await fetch(`${BASE}/api/cache/clear?ram_only=${ramOnly}`, { method: 'POST' })
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
   }
   return res.json()
 }
@@ -153,7 +211,12 @@ export async function auditCache(): Promise<any> {
   const res = await fetch(`${BASE}/api/cache/audit`, { method: 'POST' })
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
   }
   return res.json()
 }
@@ -167,7 +230,12 @@ export async function slimCache(keep = 8, snapshotId?: string): Promise<any> {
   const res = await fetch(`${BASE}/api/cache/slim?keep=${keep}`, init)
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
   }
   return res.json()
 }
@@ -235,7 +303,12 @@ export async function startBoost(): Promise<any> {
   const res = await fetch(`${BASE}/api/cache/boost`, { method: 'POST' })
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
   }
   return res.json()
 }
@@ -244,7 +317,12 @@ export async function disableBoost(): Promise<any> {
   const res = await fetch(`${BASE}/api/cache/boost/disable`, { method: 'POST' })
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
   }
   return res.json()
 }
@@ -271,7 +349,15 @@ export async function fetchLogs(): Promise<LogItem[]> {
 
 export async function openCacheFolder(): Promise<void> {
   const res = await fetch(`${BASE}/api/cache/open-folder`, { method: 'POST' })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
+  }
 }
 
 export async function browseDirectory(): Promise<string> {
@@ -419,7 +505,12 @@ export async function cancelCacheTask(taskId?: string): Promise<any> {
   const res = await fetch(`${BASE}/api/cache/cancel-task`, init)
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
-    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+    const msg = data.error || data.message || `HTTP ${res.status}`
+    throw new ApiError(msg, {
+      code: data.code,
+      validationCode: data.validation_code,
+      status: res.status,
+    })
   }
   return res.json()
 }

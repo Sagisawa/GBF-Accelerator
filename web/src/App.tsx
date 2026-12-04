@@ -23,6 +23,7 @@ import {
   quitApp,
   migrateToStandardCache,
   CacheMigrationMode,
+  resolveCacheDirErrorKey,
 } from './api'
 
 import { Modal } from './components/common/Modal'
@@ -580,6 +581,11 @@ export const App: React.FC = () => {
       }
     })
   }
+  const formatCacheDirError = (err: any): string => {
+    const key = resolveCacheDirErrorKey(err)
+    return key ? t(key) : err?.message || String(err)
+  }
+
   // Open Cache Folder
   const handleOpenCacheFolder = async () => {
     if (loadingOpenFolder) return
@@ -588,7 +594,8 @@ export const App: React.FC = () => {
       await openCacheFolder()
       showToast(t('toasts.openingCacheDir'), 'info')
     } catch (e: any) {
-      showToast(t('toasts.openCacheDirFailed', { error: e.message }), 'error')
+      const key = resolveCacheDirErrorKey(e)
+      showToast(key ? t(key) : t('toasts.openCacheDirFailed', { error: e.message }), 'error')
     } finally {
       setTimeout(() => setLoadingOpenFolder(false), 800)
     }
@@ -602,14 +609,16 @@ export const App: React.FC = () => {
     try {
       const chosen = await browseDirectory()
       if (chosen) {
-        await applyConfig({ cache_dir: chosen })
-        setCacheDirInput(chosen)
-        setConfig((prev) => ({ ...prev, cache_dir: chosen }))
-        showToast(t('toasts.cacheDirUpdated', { path: chosen }), 'success')
+        const applied = await applyConfig({ cache_dir: chosen })
+        const effectiveDir = applied?.config?.cache_dir || chosen
+        setCacheDirInput(effectiveDir)
+        setConfig((prev) => ({ ...prev, cache_dir: effectiveDir }))
+        showToast(t('toasts.cacheDirUpdated', { path: effectiveDir }), 'success')
         loadState()
       }
     } catch (e: any) {
-      showToast(t('toasts.cacheDirSelectFailed', { error: e.message }), 'error')
+      const key = resolveCacheDirErrorKey(e)
+      showToast(key ? t(key) : t('toasts.cacheDirSelectFailed', { error: formatCacheDirError(e) }), 'error')
     } finally {
       setLoadingBrowse(false)
     }
@@ -624,13 +633,15 @@ export const App: React.FC = () => {
     }
     await runConfigAction('save-cache-dir', async () => {
       try {
-        await applyConfig({ cache_dir: trimmed })
-        setCacheDirInput(trimmed)
-        setConfig((prev) => ({ ...prev, cache_dir: trimmed }))
-        showToast(t('toasts.cacheDirUpdated', { path: trimmed }), 'success')
+        const applied = await applyConfig({ cache_dir: trimmed })
+        const effectiveDir = applied?.config?.cache_dir || trimmed
+        setCacheDirInput(effectiveDir)
+        setConfig((prev) => ({ ...prev, cache_dir: effectiveDir }))
+        showToast(t('toasts.cacheDirUpdated', { path: effectiveDir }), 'success')
         loadState()
       } catch (e: any) {
-        showToast(t('toasts.cacheDirSelectFailed', { error: e.message }), 'error')
+        const key = resolveCacheDirErrorKey(e)
+        showToast(key ? t(key) : t('toasts.cacheDirSelectFailed', { error: formatCacheDirError(e) }), 'error')
       }
     })
   }
@@ -641,15 +652,17 @@ export const App: React.FC = () => {
       try {
         const data = await detectACGPower()
         if (data && data.found && data.path) {
-          await applyConfig({ cache_dir: data.path })
-          setCacheDirInput(data.path)
-          showToast(t('toasts.acgpDetected', { path: data.path }), 'success')
+          const applied = await applyConfig({ cache_dir: data.path })
+          const effectiveDir = applied?.config?.cache_dir || data.path
+          setCacheDirInput(effectiveDir)
+          showToast(t('toasts.acgpDetected', { path: effectiveDir }), 'success')
         } else {
           showToast(data?.message || t('toasts.acgpNotFound'), 'info')
         }
         loadState()
       } catch (e: any) {
-        showToast(t('toasts.acgpDetectFailed', { error: e.message }), 'error')
+        const key = resolveCacheDirErrorKey(e)
+        showToast(key ? t(key) : t('toasts.acgpDetectFailed', { error: formatCacheDirError(e) }), 'error')
       }
     })
   }
