@@ -13,50 +13,49 @@ import (
 	"time"
 )
 
-
 const AppVersion = "2.6.1"
 
 type Config struct {
-	ListenHost           string  `json:"listen_host"`
-	ListenPort           int     `json:"listen_port"`
-	ControlPort          int     `json:"control_port"`
-	AllowLAN             bool    `json:"allow_lan"`
-	UpstreamProxy        string  `json:"upstream_proxy"`
-	AssetUpstreamProxy   string  `json:"asset_upstream_proxy"`
-	BackupUpstreamProxy  string  `json:"backup_upstream_proxy"`
-	EnableUpstreamFailover bool    `json:"enable_upstream_failover"`
-	UpstreamFailoverThresholdMS int `json:"upstream_failover_threshold_ms"`
-	UpstreamFailoverConsecutiveFailures int `json:"upstream_failover_consecutive_failures"`
-	UpstreamFailoverCooldownSeconds int `json:"upstream_failover_cooldown_seconds"`
-	UpstreamFailoverAutoRecover bool    `json:"upstream_failover_auto_recover"`
-	UpstreamFailoverNotification bool   `json:"upstream_failover_notification"`
-	DirectMode           bool    `json:"direct_mode"`
-	CacheDir             string  `json:"cache_dir"`
-	CleanZombies         bool    `json:"clean_zombies"`
-	AutoSystemProxy      bool    `json:"auto_system_proxy"`
-	EnableRAMCache       bool    `json:"enable_ram_cache"`
-	RAMCacheMaxMB        int     `json:"ram_cache_max_mb"`
-	EnableBrowserCache   bool    `json:"enable_browser_cache"`
-	EnableAutoRepair     bool    `json:"enable_auto_repair"`
-	EnablePrefetch       bool    `json:"enable_prefetch"`
-	EnableRAMWarmup      bool    `json:"enable_ram_warmup"`
-	RAMWarmupMaxItems    int     `json:"ram_warmup_max_items"`
-	VerifyUpstreamTLS    bool    `json:"verify_upstream_tls"`
-	ShimakazeMode        bool    `json:"shimakaze_mode"`
-	AutoStart            bool    `json:"auto_start"`
-	AutoCheckUpdate      bool    `json:"auto_check_update"`
-	APIMaxConnections    int     `json:"api_max_connections"`
-	APIMaxKeepalive      int     `json:"api_max_keepalive"`
-	APIKeepaliveExpiry   float64 `json:"api_keepalive_expiry"`
-	AssetMaxConnections  int     `json:"asset_max_connections"`
-	AssetMaxKeepalive    int     `json:"asset_max_keepalive"`
-	AssetKeepaliveExpiry float64 `json:"asset_keepalive_expiry"`
-	EnableAPITelemetry   bool    `json:"enable_api_telemetry"`
-	Language             string  `json:"language"`
-	Theme                string  `json:"theme"`
-	WindowWidth          int     `json:"window_width"`
-	WindowHeight         int     `json:"window_height"`
-	WindowMaximized      bool    `json:"window_maximized"`
+	ListenHost                          string  `json:"listen_host"`
+	ListenPort                          int     `json:"listen_port"`
+	ControlPort                         int     `json:"control_port"`
+	AllowLAN                            bool    `json:"allow_lan"`
+	UpstreamProxy                       string  `json:"upstream_proxy"`
+	AssetUpstreamProxy                  string  `json:"asset_upstream_proxy"`
+	BackupUpstreamProxy                 string  `json:"backup_upstream_proxy"`
+	EnableUpstreamFailover              bool    `json:"enable_upstream_failover"`
+	UpstreamFailoverThresholdMS         int     `json:"upstream_failover_threshold_ms"`
+	UpstreamFailoverConsecutiveFailures int     `json:"upstream_failover_consecutive_failures"`
+	UpstreamFailoverCooldownSeconds     int     `json:"upstream_failover_cooldown_seconds"`
+	UpstreamFailoverAutoRecover         bool    `json:"upstream_failover_auto_recover"`
+	UpstreamFailoverNotification        bool    `json:"upstream_failover_notification"`
+	DirectMode                          bool    `json:"direct_mode"`
+	CacheDir                            string  `json:"cache_dir"`
+	CleanZombies                        bool    `json:"clean_zombies"`
+	AutoSystemProxy                     bool    `json:"auto_system_proxy"`
+	EnableRAMCache                      bool    `json:"enable_ram_cache"`
+	RAMCacheMaxMB                       int     `json:"ram_cache_max_mb"`
+	EnableBrowserCache                  bool    `json:"enable_browser_cache"`
+	EnableAutoRepair                    bool    `json:"enable_auto_repair"`
+	EnablePrefetch                      bool    `json:"enable_prefetch"`
+	EnableRAMWarmup                     bool    `json:"enable_ram_warmup"`
+	RAMWarmupMaxItems                   int     `json:"ram_warmup_max_items"`
+	VerifyUpstreamTLS                   bool    `json:"verify_upstream_tls"`
+	ShimakazeMode                       bool    `json:"shimakaze_mode"`
+	AutoStart                           bool    `json:"auto_start"`
+	AutoCheckUpdate                     bool    `json:"auto_check_update"`
+	APIMaxConnections                   int     `json:"api_max_connections"`
+	APIMaxKeepalive                     int     `json:"api_max_keepalive"`
+	APIKeepaliveExpiry                  float64 `json:"api_keepalive_expiry"`
+	AssetMaxConnections                 int     `json:"asset_max_connections"`
+	AssetMaxKeepalive                   int     `json:"asset_max_keepalive"`
+	AssetKeepaliveExpiry                float64 `json:"asset_keepalive_expiry"`
+	EnableAPITelemetry                  bool    `json:"enable_api_telemetry"`
+	Language                            string  `json:"language"`
+	Theme                               string  `json:"theme"`
+	WindowWidth                         int     `json:"window_width"`
+	WindowHeight                        int     `json:"window_height"`
+	WindowMaximized                     bool    `json:"window_maximized"`
 }
 
 type Manager struct {
@@ -70,46 +69,46 @@ type Manager struct {
 
 func DefaultConfig() Config {
 	return Config{
-		ListenHost:           "127.0.0.1",
-		ListenPort:           8124,
-		ControlPort:          8125,
-		AllowLAN:             false,
-		UpstreamProxy:        "auto",
-		AssetUpstreamProxy:   "",
-		BackupUpstreamProxy:  "",
-		EnableUpstreamFailover: false,
-		UpstreamFailoverThresholdMS: 2000,
+		ListenHost:                          "127.0.0.1",
+		ListenPort:                          8124,
+		ControlPort:                         8125,
+		AllowLAN:                            false,
+		UpstreamProxy:                       "auto",
+		AssetUpstreamProxy:                  "",
+		BackupUpstreamProxy:                 "",
+		EnableUpstreamFailover:              false,
+		UpstreamFailoverThresholdMS:         2000,
 		UpstreamFailoverConsecutiveFailures: 3,
-		UpstreamFailoverCooldownSeconds: 60,
-		UpstreamFailoverAutoRecover: true,
-		UpstreamFailoverNotification: true,
-		DirectMode:           false,
-		CacheDir:             filepath.Join("cache", "gbf", "https"),
-		CleanZombies:         true,
-		AutoSystemProxy:      false,
-		EnableRAMCache:       true,
-		RAMCacheMaxMB:        256,
-		EnableBrowserCache:   true,
-		EnableAutoRepair:     true,
-		EnablePrefetch:       true,
-		EnableRAMWarmup:      false,
-		RAMWarmupMaxItems:    1500,
-		VerifyUpstreamTLS:    true,
-		ShimakazeMode:        false,
-		AutoStart:            false,
-		AutoCheckUpdate:      true,
-		APIMaxConnections:    16,
-		APIMaxKeepalive:      6,
-		APIKeepaliveExpiry:   45.0,
-		AssetMaxConnections:  32,
-		AssetMaxKeepalive:    16,
-		AssetKeepaliveExpiry: 60.0,
-		EnableAPITelemetry:   true,
-		Language:             "zh",
-		Theme:                "light",
-		WindowWidth:          880,
-		WindowHeight:         640,
-		WindowMaximized:      false,
+		UpstreamFailoverCooldownSeconds:     60,
+		UpstreamFailoverAutoRecover:         true,
+		UpstreamFailoverNotification:        true,
+		DirectMode:                          false,
+		CacheDir:                            filepath.Join("cache", "gbf", "https"),
+		CleanZombies:                        true,
+		AutoSystemProxy:                     false,
+		EnableRAMCache:                      true,
+		RAMCacheMaxMB:                       256,
+		EnableBrowserCache:                  true,
+		EnableAutoRepair:                    true,
+		EnablePrefetch:                      true,
+		EnableRAMWarmup:                     false,
+		RAMWarmupMaxItems:                   1500,
+		VerifyUpstreamTLS:                   true,
+		ShimakazeMode:                       false,
+		AutoStart:                           false,
+		AutoCheckUpdate:                     true,
+		APIMaxConnections:                   16,
+		APIMaxKeepalive:                     6,
+		APIKeepaliveExpiry:                  45.0,
+		AssetMaxConnections:                 32,
+		AssetMaxKeepalive:                   16,
+		AssetKeepaliveExpiry:                60.0,
+		EnableAPITelemetry:                  true,
+		Language:                            "zh",
+		Theme:                               "light",
+		WindowWidth:                         880,
+		WindowHeight:                        640,
+		WindowMaximized:                     false,
 	}
 }
 
@@ -168,20 +167,32 @@ func normalizeAssetMaxKeepalive(v int) int {
 
 func normalizeUpstreamFailoverThresholdMS(v int) int {
 	const maxMS = 60000
-	if v < 0 { return 0 }
-	if v > maxMS { return maxMS }
+	if v < 0 {
+		return 0
+	}
+	if v > maxMS {
+		return maxMS
+	}
 	return v
 }
 
 func normalizeUpstreamFailoverConsecutiveFailures(v int) int {
-	if v < 1 { return 3 }
-	if v > 10 { return 10 }
+	if v < 1 {
+		return 3
+	}
+	if v > 10 {
+		return 10
+	}
 	return v
 }
 
 func normalizeUpstreamFailoverCooldownSeconds(v int) int {
-	if v < 1 { return 60 }
-	if v > 3600 { return 3600 }
+	if v < 1 {
+		return 60
+	}
+	if v > 3600 {
+		return 3600
+	}
 	return v
 }
 
@@ -244,13 +255,27 @@ func (m *Manager) Load(cfgPath string) error {
 	if _, ok := present["asset_upstream_proxy"]; ok {
 		m.cfg.AssetUpstreamProxy = strings.TrimSpace(loaded.AssetUpstreamProxy)
 	}
-	if _, ok := present["backup_upstream_proxy"]; ok { m.cfg.BackupUpstreamProxy = strings.TrimSpace(loaded.BackupUpstreamProxy) }
-	if _, ok := present["enable_upstream_failover"]; ok { m.cfg.EnableUpstreamFailover = loaded.EnableUpstreamFailover }
-	if _, ok := present["upstream_failover_threshold_ms"]; ok { m.cfg.UpstreamFailoverThresholdMS = normalizeUpstreamFailoverThresholdMS(loaded.UpstreamFailoverThresholdMS) }
-	if _, ok := present["upstream_failover_consecutive_failures"]; ok { m.cfg.UpstreamFailoverConsecutiveFailures = normalizeUpstreamFailoverConsecutiveFailures(loaded.UpstreamFailoverConsecutiveFailures) }
-	if _, ok := present["upstream_failover_cooldown_seconds"]; ok { m.cfg.UpstreamFailoverCooldownSeconds = normalizeUpstreamFailoverCooldownSeconds(loaded.UpstreamFailoverCooldownSeconds) }
-	if _, ok := present["upstream_failover_auto_recover"]; ok { m.cfg.UpstreamFailoverAutoRecover = loaded.UpstreamFailoverAutoRecover }
-	if _, ok := present["upstream_failover_notification"]; ok { m.cfg.UpstreamFailoverNotification = loaded.UpstreamFailoverNotification }
+	if _, ok := present["backup_upstream_proxy"]; ok {
+		m.cfg.BackupUpstreamProxy = strings.TrimSpace(loaded.BackupUpstreamProxy)
+	}
+	if _, ok := present["enable_upstream_failover"]; ok {
+		m.cfg.EnableUpstreamFailover = loaded.EnableUpstreamFailover
+	}
+	if _, ok := present["upstream_failover_threshold_ms"]; ok {
+		m.cfg.UpstreamFailoverThresholdMS = normalizeUpstreamFailoverThresholdMS(loaded.UpstreamFailoverThresholdMS)
+	}
+	if _, ok := present["upstream_failover_consecutive_failures"]; ok {
+		m.cfg.UpstreamFailoverConsecutiveFailures = normalizeUpstreamFailoverConsecutiveFailures(loaded.UpstreamFailoverConsecutiveFailures)
+	}
+	if _, ok := present["upstream_failover_cooldown_seconds"]; ok {
+		m.cfg.UpstreamFailoverCooldownSeconds = normalizeUpstreamFailoverCooldownSeconds(loaded.UpstreamFailoverCooldownSeconds)
+	}
+	if _, ok := present["upstream_failover_auto_recover"]; ok {
+		m.cfg.UpstreamFailoverAutoRecover = loaded.UpstreamFailoverAutoRecover
+	}
+	if _, ok := present["upstream_failover_notification"]; ok {
+		m.cfg.UpstreamFailoverNotification = loaded.UpstreamFailoverNotification
+	}
 	if _, ok := present["direct_mode"]; ok {
 		m.cfg.DirectMode = loaded.DirectMode
 	}
@@ -630,61 +655,101 @@ func GetBaseDir() string {
 	return "."
 }
 
-func NormalizeCacheDir(rawPath string) string {
-	if rawPath == "" {
-		return filepath.Join("cache", "gbf", "https")
-	}
-	abs, err := filepath.Abs(rawPath)
-	if err != nil {
-		abs = rawPath
-	}
+func isDirPath(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
 
-	// 0. If user selected 'assets' folder directly, its parent is the actual cache root
-	if strings.EqualFold(filepath.Base(abs), "assets") {
-		parent := filepath.Dir(abs)
-		if fi, err := os.Stat(filepath.Join(parent, "assets")); err == nil && fi.IsDir() {
-			return parent
+func isRegularFilePath(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+func isActiveCacheRoot(dir string) bool {
+	for _, sub := range []string{"assets", "assets_en", "assets_jp", "hosts"} {
+		if isDirPath(filepath.Join(dir, sub)) {
+			return true
 		}
 	}
+	return isRegularFilePath(filepath.Join(dir, ".gbf_cache"))
+}
 
-	// 1. If directory contains "assets", it is already the exact target root
-	if fi, err := os.Stat(filepath.Join(abs, "assets")); err == nil && fi.IsDir() {
+func isACGPowerDirName(name string) bool {
+	return strings.Contains(strings.ToLower(name), "acgpower")
+}
+
+func hasACGPowerExecutable(dir string) bool {
+	for _, exeName := range []string{"acgpower.exe", "ACGPower.exe"} {
+		if isRegularFilePath(filepath.Join(dir, exeName)) {
+			return true
+		}
+	}
+	return isDirPath(filepath.Join(dir, "ACGPower.app"))
+}
+
+func NormalizeCacheDir(rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return filepath.Join("cache", "gbf", "https")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		abs = filepath.Clean(trimmed)
+	}
+	base := filepath.Base(abs)
+	parent := filepath.Dir(abs)
+	parentBase := filepath.Base(parent)
+
+	// 0. If user selected 'assets' folder directly, its parent is the actual cache root
+	if strings.EqualFold(base, "assets") && isDirPath(abs) {
+		return parent
+	}
+
+	// 1. If directory already looks like an initialized cache root, return it as-is
+	if isActiveCacheRoot(abs) {
 		return abs
 	}
 
-	// 2. Check .../https/assets
-	if fi, err := os.Stat(filepath.Join(abs, "https", "assets")); err == nil && fi.IsDir() {
+	// 2. Check .../https/assets or .../cache/gbf
+	if isDirPath(filepath.Join(abs, "https", "assets")) {
 		return filepath.Join(abs, "https")
 	}
-	if strings.EqualFold(filepath.Base(abs), "gbf") {
-		if fi, err := os.Stat(filepath.Join(abs, "https")); err == nil && fi.IsDir() {
+	if strings.EqualFold(base, "gbf") {
+		if isDirPath(filepath.Join(abs, "https")) || strings.EqualFold(parentBase, "cache") {
 			return filepath.Join(abs, "https")
 		}
 	}
 
-	// 3. Check .../gbf/https/assets (or .../gbf/https)
-	if fi, err := os.Stat(filepath.Join(abs, "gbf", "https", "assets")); err == nil && fi.IsDir() {
+	// 3. Check .../gbf/https/assets, .../gbf/https, Mac .../gbf/assets, or ACGPower .../cache
+	if isDirPath(filepath.Join(abs, "gbf", "https", "assets")) {
 		return filepath.Join(abs, "gbf", "https")
 	}
-	if strings.EqualFold(filepath.Base(abs), "cache") {
-		if fi, err := os.Stat(filepath.Join(abs, "gbf", "https")); err == nil && fi.IsDir() {
+	if strings.EqualFold(base, "cache") {
+		if isDirPath(filepath.Join(abs, "gbf", "https")) {
+			return filepath.Join(abs, "gbf", "https")
+		}
+		if isDirPath(filepath.Join(abs, "gbf", "assets")) {
+			return filepath.Join(abs, "gbf")
+		}
+		if isDirPath(filepath.Join(abs, "gbf")) || isACGPowerDirName(parentBase) || hasACGPowerExecutable(parent) {
 			return filepath.Join(abs, "gbf", "https")
 		}
 	}
 
 	// 4. Check ACGPower root: .../cache/gbf/https/assets (or .../cache/gbf/https)
-	if fi, err := os.Stat(filepath.Join(abs, "cache", "gbf", "https", "assets")); err == nil && fi.IsDir() {
-		return filepath.Join(abs, "cache", "gbf", "https")
-	}
-	if fi, err := os.Stat(filepath.Join(abs, "cache", "gbf", "https")); err == nil && fi.IsDir() {
+	if isDirPath(filepath.Join(abs, "cache", "gbf", "https", "assets")) || isDirPath(filepath.Join(abs, "cache", "gbf", "https")) {
 		return filepath.Join(abs, "cache", "gbf", "https")
 	}
 
 	// 5. Check Mac ACGPower: .../cache/gbf/assets
-	if fi, err := os.Stat(filepath.Join(abs, "cache", "gbf", "assets")); err == nil && fi.IsDir() {
+	if isDirPath(filepath.Join(abs, "cache", "gbf", "assets")) {
 		return filepath.Join(abs, "cache", "gbf")
+	}
+
+	// 6. Foolproof ACGPower root fallback (even before cache/gbf/https has been created)
+	if isDirPath(filepath.Join(abs, "cache", "gbf")) || isACGPowerDirName(base) || hasACGPowerExecutable(abs) {
+		return filepath.Join(abs, "cache", "gbf", "https")
 	}
 
 	return abs
 }
-

@@ -514,3 +514,90 @@ func TestConfig_Theme(t *testing.T) {
 	}
 }
 
+func TestNormalizeCacheDir_FoolproofACGPower(t *testing.T) {
+	base := t.TempDir()
+
+	// 1. Empty Acgpower directory tree (before cache/gbf/https exists on disk)
+	acgpRoot := filepath.Join(base, "Program Files", "Acgpower")
+	acgpCache := filepath.Join(acgpRoot, "cache")
+	acgpGBF := filepath.Join(acgpCache, "gbf")
+	wantHTTPS := filepath.Join(acgpGBF, "https")
+	if err := os.MkdirAll(acgpRoot, 0755); err != nil {
+		t.Fatalf("mkdir acgpRoot: %v", err)
+	}
+	for _, raw := range []string{
+		acgpRoot,
+		acgpRoot + string(filepath.Separator),
+		acgpCache,
+		acgpCache + string(filepath.Separator),
+		acgpGBF,
+		acgpGBF + string(filepath.Separator),
+	} {
+		got := NormalizeCacheDir(raw)
+		if got != wantHTTPS {
+			t.Errorf("NormalizeCacheDir(%q) = %q, want %q", raw, got, wantHTTPS)
+		}
+		if idem := NormalizeCacheDir(got); idem != wantHTTPS {
+			t.Errorf("NormalizeCacheDir(NormalizeCacheDir(%q)) = %q, want %q", raw, idem, wantHTTPS)
+		}
+	}
+	if err := ValidateCacheDirForPlatform(NormalizeCacheDir(acgpRoot), "windows", `C:\Users\TestUser`, nil); err != nil {
+		t.Errorf("expected normalized Program Files Acgpower path to pass validation, got: %v", err)
+	}
+
+	// 2. Renamed ACGPower directory containing acgpower.exe
+	renamedRoot := filepath.Join(base, "Games", "ACGP")
+	if err := os.MkdirAll(renamedRoot, 0755); err != nil {
+		t.Fatalf("mkdir renamedRoot: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(renamedRoot, "acgpower.exe"), []byte("stub"), 0644); err != nil {
+		t.Fatalf("write acgpower.exe: %v", err)
+	}
+	wantRenamedHTTPS := filepath.Join(renamedRoot, "cache", "gbf", "https")
+	for _, raw := range []string{renamedRoot, filepath.Join(renamedRoot, "cache")} {
+		if got := NormalizeCacheDir(raw); got != wantRenamedHTTPS {
+			t.Errorf("NormalizeCacheDir(%q) = %q, want %q", raw, got, wantRenamedHTTPS)
+		}
+	}
+
+	// 3. Existing Mac ACGPower layout (.../cache/gbf/assets) must stay at .../cache/gbf
+	macACGP := filepath.Join(base, "ACGPower-Mac")
+	macGBF := filepath.Join(macACGP, "cache", "gbf")
+	if err := os.MkdirAll(filepath.Join(macGBF, "assets"), 0755); err != nil {
+		t.Fatalf("mkdir macGBF assets: %v", err)
+	}
+	for _, raw := range []string{macACGP, filepath.Join(macACGP, "cache"), macGBF} {
+		if got := NormalizeCacheDir(raw); got != macGBF {
+			t.Errorf("Mac ACGPower NormalizeCacheDir(%q) = %q, want %q", raw, got, macGBF)
+		}
+	}
+
+	// 4. Standard GBF-Accelerator/cache (both empty and with .gbf_cache or hosts/) stays unchanged
+	stdCache := filepath.Join(base, "Library", "Application Support", "GBF-Accelerator", "cache")
+	if err := os.MkdirAll(stdCache, 0755); err != nil {
+		t.Fatalf("mkdir stdCache: %v", err)
+	}
+	if got := NormalizeCacheDir(stdCache); got != stdCache {
+		t.Errorf("empty standard cache NormalizeCacheDir(%q) = %q, want %q", stdCache, got, stdCache)
+	}
+	if err := os.WriteFile(filepath.Join(stdCache, ".gbf_cache"), []byte("GBF-Accelerator Cache Root\n"), 0644); err != nil {
+		t.Fatalf("write .gbf_cache: %v", err)
+	}
+	if got := NormalizeCacheDir(stdCache); got != stdCache {
+		t.Errorf("marker standard cache NormalizeCacheDir(%q) = %q, want %q", stdCache, got, stdCache)
+	}
+
+	// 5. Non-ACGPower Program Files/cache remains untouched and rejected by Windows validation
+	pfCache := filepath.Join(base, "Program Files", "cache")
+	if err := os.MkdirAll(pfCache, 0755); err != nil {
+		t.Fatalf("mkdir pfCache: %v", err)
+	}
+	if got := NormalizeCacheDir(pfCache); got != pfCache {
+		t.Errorf("NormalizeCacheDir(%q) = %q, want %q", pfCache, got, pfCache)
+	}
+	if err := ValidateCacheDirForPlatform(`D:\Program Files\cache`, "windows", `C:\Users\TestUser`, nil); err == nil {
+		t.Errorf("expected D:\\Program Files\\cache to still fail validation")
+	}
+}
+
+
