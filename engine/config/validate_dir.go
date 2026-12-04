@@ -123,15 +123,55 @@ func isSubpath(p, parent string) bool {
 	return p == parent || strings.HasPrefix(p, parent+"/")
 }
 
+func isAtOrDirectChildOf(p, parent string) bool {
+	if p == parent {
+		return true
+	}
+	if !strings.HasPrefix(p, parent+"/") {
+		return false
+	}
+	return !strings.Contains(p[len(parent)+1:], "/")
+}
+
+func isDarwinAppBundleContents(p string) bool {
+	const prefix = "/applications/"
+	if !strings.HasPrefix(p, prefix) {
+		return false
+	}
+	rest := p[len(prefix):]
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return false
+	}
+	bundle := rest[:slash]
+	if !strings.HasSuffix(bundle, ".app") {
+		return false
+	}
+	sub := rest[slash+1:]
+	return sub == "contents" || strings.HasPrefix(sub, "contents/")
+}
+
 func isDriveRoot(norm string) bool {
 	return (len(norm) == 2 || (len(norm) == 3 && norm[2] == '/')) && norm[1] == ':' && ((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z'))
 }
 
 var (
-	winSystemDirs       = []string{"windows", "program files", "program files (x86)", "programdata", "recovery", "$recycle.bin", "system volume information"}
-	unixStrictSysDirs   = []string{"/bin", "/sbin", "/usr", "/etc", "/dev", "/proc", "/sys", "/private/etc", "/system", "/library", "/applications"}
-	unixAllowSubSys     = []string{"/var", "/tmp", "/private/var", "/private/tmp", "/private", "/users", "/home", "/volumes", "/mnt", "/media"}
-	standardUserFolders = []string{"desktop", "downloads", "documents", "pictures", "music", "videos", "movies"}
+	winSystemDirs = []string{
+		"windows", "recovery", "$recycle.bin", "system volume information",
+		"programdata/microsoft", "programdata/package cache",
+	}
+	winProgramFilesSysSubdirs = []string{
+		"common files", "windowsapps", "modifiablewindowsapps",
+		"windows defender", "windows defender advanced threat protection",
+		"windows nt", "windowspowershell", "internet explorer",
+		"windows mail", "windows media player", "windows photo viewer",
+		"windows portable devices", "windows security",
+	}
+	winAppContainerDirs  = []string{"program files", "program files (x86)", "programdata"}
+	unixStrictSysDirs    = []string{"/bin", "/sbin", "/usr", "/etc", "/dev", "/proc", "/sys", "/private/etc", "/system", "/library", "/applications/utilities"}
+	unixAppContainerDirs = []string{"/applications"}
+	unixAllowSubSys      = []string{"/var", "/tmp", "/private/var", "/private/tmp", "/private", "/users", "/home", "/volumes", "/mnt", "/media"}
+	standardUserFolders  = []string{"desktop", "downloads", "documents", "pictures", "music", "videos", "movies"}
 )
 
 // ValidateCacheDirForPlatform is the platform-independent core validation logic.
@@ -164,9 +204,9 @@ func ValidateCacheDirForPlatform(rawPath, targetGOOS, homeDir string, evalSymlin
 		}
 	}
 
-	checkPath, checkDirs, allowSubSys := norm, unixStrictSysDirs, unixAllowSubSys
+	checkPath, checkDirs, appContainerDirs, allowSubSys := norm, unixStrictSysDirs, unixAppContainerDirs, unixAllowSubSys
 	if isWindows {
-		checkDirs, allowSubSys = winSystemDirs, []string{"users"}
+		checkDirs, appContainerDirs, allowSubSys = winSystemDirs, winAppContainerDirs, []string{"users"}
 		if len(norm) >= 2 && norm[1] == ':' {
 			checkPath = strings.TrimPrefix(norm[2:], "/")
 		}
@@ -174,6 +214,22 @@ func ValidateCacheDirForPlatform(rawPath, targetGOOS, homeDir string, evalSymlin
 	for _, sys := range checkDirs {
 		if isSubpath(checkPath, sys) {
 			return dirErr(rawPath, ErrCodeSystemDir, fmt.Sprintf("system directory %q cannot be used as cache directory", resolved))
+		}
+	}
+	if isWindows {
+		for _, pf := range []string{"program files", "program files (x86)"} {
+			for _, sub := range winProgramFilesSysSubdirs {
+				if isSubpath(checkPath, pf+"/"+sub) {
+					return dirErr(rawPath, ErrCodeSystemDir, fmt.Sprintf("system directory %q cannot be used as cache directory", resolved))
+				}
+			}
+		}
+	} else if targetGOOS == "darwin" && isDarwinAppBundleContents(checkPath) {
+		return dirErr(rawPath, ErrCodeSystemDir, fmt.Sprintf("system directory %q cannot be used as cache directory", resolved))
+	}
+	for _, container := range appContainerDirs {
+		if isAtOrDirectChildOf(checkPath, container) {
+			return dirErr(rawPath, ErrCodeSystemDir, fmt.Sprintf("application container directory %q cannot be used directly as cache directory; please choose a dedicated subdirectory inside an application folder", resolved))
 		}
 	}
 	if homeDir != "" {
