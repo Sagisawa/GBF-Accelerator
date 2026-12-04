@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -102,3 +103,56 @@ func TestIsDirClean(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(tmpDir, "user_document.txt"), []byte("hello"), 0644)
 	if clean, err := IsDirClean(tmpDir); err != nil || clean { t.Errorf("expected dir with user file NOT to be clean, got clean=%v, err=%v", clean, err) }
 }
+
+func TestCheckCacheDirWritable(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. Existing writable directory passes and leaves no probe artifacts
+	existing := filepath.Join(tmpDir, "existing")
+	if err := os.MkdirAll(existing, 0755); err != nil {
+		t.Fatalf("mkdir existing: %v", err)
+	}
+	if err := CheckCacheDirWritable(existing); err != nil {
+		t.Fatalf("expected existing writable dir to pass, got: %v", err)
+	}
+	if entries, err := os.ReadDir(existing); err != nil || len(entries) != 0 {
+		t.Fatalf("expected no leftover probe files in %s, got entries=%v err=%v", existing, entries, err)
+	}
+
+	// 2. Non-existent nested directory under writable parent passes without creating target
+	nested := filepath.Join(tmpDir, "Acgpower", "cache", "gbf", "https")
+	if err := CheckCacheDirWritable(nested); err != nil {
+		t.Fatalf("expected non-existent nested dir under writable parent to pass, got: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "Acgpower")); !os.IsNotExist(err) {
+		t.Fatalf("CheckCacheDirWritable should not prematurely create %s", nested)
+	}
+
+	// 3. Regular file blocking path or ancestor fails with ErrCodeNotWritable
+	blocker := filepath.Join(tmpDir, "blocker")
+	if err := os.WriteFile(blocker, []byte("file"), 0644); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	for _, blocked := range []string{blocker, filepath.Join(blocker, "cache", "gbf", "https")} {
+		err := CheckCacheDirWritable(blocked)
+		vErr, ok := err.(*CacheDirValidationError)
+		if !ok || vErr.Code != ErrCodeNotWritable {
+			t.Errorf("CheckCacheDirWritable(%q): want %s, got %v", blocked, ErrCodeNotWritable, err)
+		}
+	}
+
+	// 4. Read-only parent directory on POSIX fails with ErrCodeNotWritable (unless root)
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		roDir := filepath.Join(tmpDir, "readonly_parent")
+		if err := os.MkdirAll(roDir, 0555); err != nil {
+			t.Fatalf("mkdir roDir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0755) })
+		err := CheckCacheDirWritable(filepath.Join(roDir, "cache", "gbf", "https"))
+		vErr, ok := err.(*CacheDirValidationError)
+		if !ok || vErr.Code != ErrCodeNotWritable {
+			t.Errorf("CheckCacheDirWritable under read-only dir: want %s, got %v", ErrCodeNotWritable, err)
+		}
+	}
+}
+

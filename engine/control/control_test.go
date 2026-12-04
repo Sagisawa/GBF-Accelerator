@@ -3033,7 +3033,6 @@ func TestControlServer_ApplyConfig_ProxyRebindFail_RollsBackConfig(t *testing.T)
 	}
 }
 
-
 func TestCacheMaintenanceRejectsProtectedLegacyRoot(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -3046,7 +3045,7 @@ func TestCacheMaintenanceRejectsProtectedLegacyRoot(t *testing.T) {
 	cacheMgr.SetCacheBase(filepath.Join(home, "Downloads"))
 	ctrl := NewControlServer(cfgMgr, nil, cacheMgr, nil, telemetry.NewStats())
 	tests := []struct {
-		name string
+		name    string
 		handler func(http.ResponseWriter, *http.Request)
 	}{
 		{"disk-clear", ctrl.handleCacheClear},
@@ -3070,5 +3069,75 @@ func TestCacheMaintenanceRejectsProtectedLegacyRoot(t *testing.T) {
 				t.Fatalf("expected structured relocation response, got %+v", payload)
 			}
 		})
+	}
+}
+
+func TestControl_CacheDirNotWritableAndOpenFolderError(t *testing.T) {
+	tempDir := t.TempDir()
+	initialCacheDir := filepath.Join(tempDir, "initial_cache")
+	if err := os.MkdirAll(initialCacheDir, 0755); err != nil {
+		t.Fatalf("mkdir initialCacheDir: %v", err)
+	}
+	blockerFile := filepath.Join(tempDir, "blocker")
+	if err := os.WriteFile(blockerFile, []byte("not-a-dir"), 0644); err != nil {
+		t.Fatalf("write blockerFile: %v", err)
+	}
+
+	cfgMgr := config.NewManager(filepath.Join(tempDir, "config.json"))
+	cfgMgr.Update(func(c *config.Config) {
+		c.CacheDir = initialCacheDir
+	})
+	cacheMgr := cache.NewManager(initialCacheDir, 16)
+	defer cacheMgr.Close()
+	ctrl := NewControlServer(cfgMgr, nil, cacheMgr, nil, telemetry.NewStats())
+
+	var openCalled atomic.Bool
+	ctrl.openFolderFn = func(path string) error {
+		openCalled.Store(true)
+		return nil
+	}
+
+	// 1. POST /api/config/apply with unwritable cache_dir returns 400 and leaves config intact
+	unwritableTarget := filepath.Join(blockerFile, "cache", "gbf", "https")
+	body, _ := json.Marshal(map[string]string{"cache_dir": unwritableTarget})
+	req := httptest.NewRequest(http.MethodPost, "/api/config/apply", bytes.NewReader(body))
+	req.Host = "127.0.0.1:8125"
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	ctrl.handleRoute(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for unwritable cache_dir, got %d: %s", w.Code, w.Body.String())
+	}
+	var applyResp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &applyResp); err != nil {
+		t.Fatalf("decode apply response: %v", err)
+	}
+	if applyResp["code"] != "CACHE_DIR_NOT_WRITABLE" || applyResp["validation_code"] != config.ErrCodeNotWritable {
+		t.Fatalf("unexpected apply error payload: %+v", applyResp)
+	}
+	if cfgMgr.Get().CacheDir != initialCacheDir {
+		t.Fatalf("expected CacheDir to stay %q, got %q", initialCacheDir, cfgMgr.Get().CacheDir)
+	}
+
+	// 2. POST /api/cache/open-folder when base dir cannot be created returns 403 and does not call openFolderFn
+	cacheMgr.SetCacheBase(unwritableTarget)
+	openReq := httptest.NewRequest(http.MethodPost, "/api/cache/open-folder", nil)
+	openReq.Host = "127.0.0.1:8125"
+	openReq.RemoteAddr = "127.0.0.1:12345"
+	openW := httptest.NewRecorder()
+	ctrl.handleRoute(openW, openReq)
+	if openW.Code != http.StatusForbidden {
+		t.Fatalf("expected HTTP 403 when open-folder MkdirAll fails, got %d: %s", openW.Code, openW.Body.String())
+	}
+	var openResp map[string]interface{}
+	if err := json.Unmarshal(openW.Body.Bytes(), &openResp); err != nil {
+		t.Fatalf("decode open-folder response: %v", err)
+	}
+	if openResp["code"] != "CACHE_DIR_OPEN_FAILED" {
+		t.Fatalf("unexpected open-folder payload: %+v", openResp)
+	}
+	if openCalled.Load() {
+		t.Fatalf("expected openFolderFn not to be called when MkdirAll fails")
 	}
 }

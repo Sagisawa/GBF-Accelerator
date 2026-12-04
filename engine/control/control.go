@@ -53,11 +53,11 @@ type ControlServer struct {
 	// config, or performs a listener/system side effect derived from that config, must hold it.
 	// Otherwise a stale candidate snapshot can revert another writer's already committed update
 	// and leave the persisted config, the runtime and the system state disagreeing.
-	applyMu     sync.Mutex
-	distDir     string
-	running     bool
-	closedChan  chan struct{}
-	quitFunc    func()
+	applyMu    sync.Mutex
+	distDir    string
+	running    bool
+	closedChan chan struct{}
+	quitFunc   func()
 
 	// Background Cache Task state
 	cacheTaskMu         sync.Mutex
@@ -932,40 +932,40 @@ func (c *ControlServer) getRuntimeStatus() map[string]interface{} {
 	}
 
 	return map[string]interface{}{
-		"pid":                        os.Getpid(),
-		"version":                    config.AppVersion,
-		"engine":                     "go",
-		"platform":                   runtime.GOOS,
-		"arch":                       runtime.GOARCH,
-		"language":                   cfg.Language,
-		"proxy_running":              proxyRunning,
-		"listen_host":                c.cfgMgr.GetEffectiveListenHost(),
-		"listen_port":                cfg.ListenPort,
-		"control_port":               cfg.ControlPort,
+		"pid":                            os.Getpid(),
+		"version":                        config.AppVersion,
+		"engine":                         "go",
+		"platform":                       runtime.GOOS,
+		"arch":                           runtime.GOARCH,
+		"language":                       cfg.Language,
+		"proxy_running":                  proxyRunning,
+		"listen_host":                    c.cfgMgr.GetEffectiveListenHost(),
+		"listen_port":                    cfg.ListenPort,
+		"control_port":                   cfg.ControlPort,
 		"upstream_proxy":                 effectiveUpstreamProxy,
 		"asset_upstream_proxy":           cfg.AssetUpstreamProxy,
 		"effective_asset_upstream_proxy": cfg.GetEffectiveAssetUpstreamProxy(),
 		"direct_mode":                    cfg.DirectMode,
-		"allow_lan":                  cfg.AllowLAN,
-		"lan_ip":                     lanIP,
-		"system_proxy_enabled":       sysproxy.IsPACProxyEnabled(cfg.ListenPort),
-		"system_proxy_conflict":      sysproxyConflict,
-		"ca_installed":               caInstalled,
-		"ca_fingerprint":             caFingerprint,
-		"startup_enabled":            startup.IsStartupEnabled(),
-		"startup_supported":          startup.IsStartupSupported(),
-		"is_auditing_cache":          isAuditing,
-		"is_slimming_cache":          isSlimming,
-		"is_boosting_cache":          isBoosting,
-		"is_scanning_cache":          isScanning,
-		"is_clearing_category_cache": isClearingCategory,
-		"active_cache_task_id":       activeTaskID,
-		"active_cache_task_type":     activeTaskType,
-		"active_api_count":           c.stats.ActiveAPICount.Load(),
-		"active_foreground_assets":   c.stats.ActiveForegroundAssets.Load(),
-		"uptime_seconds":           uptime,
-		"requests":                 c.stats.RequestsMap(),
-		"telemetry":                c.getTelemetrySummary(),
+		"allow_lan":                      cfg.AllowLAN,
+		"lan_ip":                         lanIP,
+		"system_proxy_enabled":           sysproxy.IsPACProxyEnabled(cfg.ListenPort),
+		"system_proxy_conflict":          sysproxyConflict,
+		"ca_installed":                   caInstalled,
+		"ca_fingerprint":                 caFingerprint,
+		"startup_enabled":                startup.IsStartupEnabled(),
+		"startup_supported":              startup.IsStartupSupported(),
+		"is_auditing_cache":              isAuditing,
+		"is_slimming_cache":              isSlimming,
+		"is_boosting_cache":              isBoosting,
+		"is_scanning_cache":              isScanning,
+		"is_clearing_category_cache":     isClearingCategory,
+		"active_cache_task_id":           activeTaskID,
+		"active_cache_task_type":         activeTaskType,
+		"active_api_count":               c.stats.ActiveAPICount.Load(),
+		"active_foreground_assets":       c.stats.ActiveForegroundAssets.Load(),
+		"uptime_seconds":                 uptime,
+		"requests":                       c.stats.RequestsMap(),
+		"telemetry":                      c.getTelemetrySummary(),
 		"cache": map[string]interface{}{
 			"ram_items":          ramItems,
 			"ram_mb":             math.Round(float64(ramBytes)/(1024*1024)*100) / 100,
@@ -1239,7 +1239,7 @@ func (c *ControlServer) handleApplyConfig(w http.ResponseWriter, req *http.Reque
 			c.sendJSON(w, http.StatusBadRequest, map[string]interface{}{
 				"ok": false, "code": "CACHE_DIR_INVALID",
 				"validation_code": validationCode,
-				"error": err.Error(), "message": err.Error(),
+				"error":           err.Error(), "message": err.Error(),
 			})
 			return
 		}
@@ -1256,6 +1256,17 @@ func (c *ControlServer) handleApplyConfig(w http.ResponseWriter, req *http.Reque
 			return
 		}
 		defer c.finishCacheTask(cacheSwitchTaskID, "cache_dir_switch", "completed", false, nil, "")
+
+		if err := config.CheckCacheDirWritable(candidate.CacheDir); err != nil {
+			c.sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":              false,
+				"code":            "CACHE_DIR_NOT_WRITABLE",
+				"validation_code": config.ErrCodeNotWritable,
+				"error":           err.Error(),
+				"message":         err.Error(),
+			})
+			return
+		}
 	}
 
 	// 1. Persist and commit configuration BEFORE mutating listeners.
@@ -1455,10 +1466,10 @@ func (c *ControlServer) rejectUnsafeCacheMaintenance(w http.ResponseWriter) bool
 		message := "当前缓存目录不符合清理安全规则。旧目录仍可继续读写，但为避免误删用户数据，已禁用磁盘清理、瘦身和审计修复；请在设置中更换为专用缓存目录后再执行。"
 		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
 			"ok": false, "code": "CACHE_DIR_REQUIRES_RELOCATION",
-			"validation_code": validationCode,
-			"cache_dir": c.cacheMgr.GetCacheBase(),
+			"validation_code":                validationCode,
+			"cache_dir":                      c.cacheMgr.GetCacheBase(),
 			"destructive_operations_blocked": true,
-			"error": message, "message": message,
+			"error":                          message, "message": message,
 		})
 		return true
 	}
@@ -1527,7 +1538,28 @@ func (c *ControlServer) handleCacheClear(w http.ResponseWriter, req *http.Reques
 
 func (c *ControlServer) handleOpenCacheFolder(w http.ResponseWriter, req *http.Request) {
 	base := c.cacheMgr.GetCacheBase()
-	_ = os.MkdirAll(base, 0755)
+	if err := os.MkdirAll(base, 0755); err != nil {
+		msg := fmt.Sprintf("无法创建或访问缓存目录 %q（请检查目录写入权限）: %v", base, err)
+		c.sendJSON(w, http.StatusForbidden, map[string]interface{}{
+			"ok":      false,
+			"code":    "CACHE_DIR_OPEN_FAILED",
+			"path":    base,
+			"error":   msg,
+			"message": msg,
+		})
+		return
+	}
+	if fi, err := os.Stat(base); err != nil || !fi.IsDir() {
+		msg := fmt.Sprintf("缓存目录不可用 %q", base)
+		c.sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"ok":      false,
+			"code":    "CACHE_DIR_OPEN_FAILED",
+			"path":    base,
+			"error":   msg,
+			"message": msg,
+		})
+		return
+	}
 	go func() {
 		_ = c.openFolderFn(base)
 	}()

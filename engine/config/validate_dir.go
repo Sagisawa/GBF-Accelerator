@@ -19,6 +19,7 @@ const (
 	ErrCodeUserProtectedDir  = "ERR_USER_PROTECTED_DIRECTORY"
 	ErrCodeAncestorProtected = "ERR_ANCESTOR_PROTECTED_DIRECTORY"
 	ErrCodeInvalidPath       = "ERR_INVALID_PATH"
+	ErrCodeNotWritable       = "ERR_DIRECTORY_NOT_WRITABLE"
 )
 
 // CacheDirValidationError is a structured error returned when a candidate
@@ -253,5 +254,68 @@ func ValidateCacheDirForPlatform(rawPath, targetGOOS, homeDir string, evalSymlin
 		}
 	}
 
+	return nil
+}
+
+// CheckCacheDirWritable verifies that rawPath exists as a writable directory or can be
+// created under its nearest existing ancestor without leaving probe artifacts on disk.
+func CheckCacheDirWritable(rawPath string) error {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return dirErr(rawPath, ErrCodeEmpty, "cache directory cannot be empty")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		abs = filepath.Clean(trimmed)
+	}
+
+	fi, statErr := os.Stat(abs)
+	if statErr == nil {
+		if !fi.IsDir() {
+			return dirErr(rawPath, ErrCodeNotWritable, fmt.Sprintf("cache path %q is a file, not a directory", rawPath))
+		}
+		f, err := os.CreateTemp(abs, ".gbf_write_probe.*")
+		if err != nil {
+			return dirErr(rawPath, ErrCodeNotWritable, fmt.Sprintf("cache directory %q is not writable (check folder permissions): %v", rawPath, err))
+		}
+		name := f.Name()
+		_ = f.Close()
+		_ = os.Remove(name)
+		return nil
+	}
+	if !os.IsNotExist(statErr) {
+		return dirErr(rawPath, ErrCodeNotWritable, fmt.Sprintf("cannot access cache directory %q: %v", rawPath, statErr))
+	}
+
+	cur := filepath.Dir(abs)
+	var parentFi os.FileInfo
+	var parentErr error
+	for {
+		parentFi, parentErr = os.Stat(cur)
+		if parentErr == nil || !os.IsNotExist(parentErr) {
+			break
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	if parentErr != nil {
+		return dirErr(rawPath, ErrCodeNotWritable, fmt.Sprintf("parent directory %q cannot host cache directory %q: %v", cur, rawPath, parentErr))
+	}
+	if !parentFi.IsDir() {
+		return dirErr(rawPath, ErrCodeNotWritable, fmt.Sprintf("parent path %q is not a directory for %q", cur, rawPath))
+	}
+
+	probeDir, err := os.MkdirTemp(cur, ".gbf_write_probe.*")
+	if err != nil {
+		return dirErr(rawPath, ErrCodeNotWritable, fmt.Sprintf("cannot create cache directory under %q (permission denied or read-only): %v", cur, err))
+	}
+	defer os.RemoveAll(probeDir)
+
+	if err := os.WriteFile(filepath.Join(probeDir, "probe"), []byte("ok"), 0644); err != nil {
+		return dirErr(rawPath, ErrCodeNotWritable, fmt.Sprintf("cannot write files under %q: %v", cur, err))
+	}
 	return nil
 }
