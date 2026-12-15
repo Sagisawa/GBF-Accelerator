@@ -10,7 +10,7 @@
 [![Go](https://img.shields.io/badge/Go-1.27%2B-blue.svg?logo=go)](https://go.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20(nogui)%20%7C%20Android-informational.svg)]()
 [![CI](https://github.com/Sagisawa/GBF-Accelerator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Sagisawa/GBF-Accelerator/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 GBF-Accelerator は、ローカルの RAM / SSD 階層化キャッシュと HTTP/2 多重化接続を活用し、ゲームの静的アセット（キャラ立ち絵、音声、戦闘アニメーション、スクリプト）をローカルにキャッシュするプロキシツールです。重複ダウンロードを削減してアセット読み込みの遅延を大幅に短縮し、CDN の帯域負荷を軽減します。
 同時に、ゲームの動的 API（戦闘、編成、ガチャ、リザルトなど）には独立した HTTP/1.1 Keep-Alive 専用接続プールを提供し、業務セマンティクスへの介入を一切行わない完全な透過プロキシ（Transparent Proxy）転送を行います。
@@ -372,3 +372,9 @@ go vet ./...
 - **対象ドメインの厳密な限定**: PAC スクリプトは GBF 公式ドメインおよび Akamai CDN に限定され、無関係な一般通信には一切干渉しません。
 - **業務セマンティクスの完全透過**: すべての動的 API やハートビート通信は無改変でパススルーされます。
 - **免責事項**: 本ツールはオープンソースのネットワーク最適化および静的キャッシュツールです。ゲームデータ、スクリプト、メモリの改ざんは行いません。Cygames の利用規約を遵守し、自己責任でご使用ください。
+
+---
+
+## ライセンス
+
+- 本ライセンス更新以降（今後のリリースを含む）の **GBF-Accelerator** 本体は **GNU Affero General Public License v3.0 (AGPL-3.0)** のもとで公開されています（詳細は [LICENSE](LICENSE) を参照してください）。既リリース版および既存のコミュニティ貢献ドキュメント（`docs/MAC_LINUX_NOGUI.md` 等）には引き続き `MIT` ライセンスが適用され、Android パッチツールチェーンの権利表記は `THIRD_PARTY_LICENSES.md` に従います。

@@ -10,7 +10,7 @@ High-performance local static asset caching and transparent proxy tool for Granb
 [![Go](https://img.shields.io/badge/Go-1.27%2B-blue.svg?logo=go)](https://go.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20(nogui)%20%7C%20Android-informational.svg)]()
 [![CI](https://github.com/Sagisawa/GBF-Accelerator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Sagisawa/GBF-Accelerator/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 GBF-Accelerator caches static game assets (character portraits, audio, battle animations, scripts) to local RAM and SSD using hierarchical caching and HTTP/2 multiplexing. This minimizes redundant overseas downloads, substantially reduces asset loading latency, and mitigates upstream CDN load. Simultaneously, it provides a dedicated HTTP/1.1 Keep-Alive connection pool for core dynamic game APIs (battles, party formation, gacha, quests, settlements), delivering end-to-end transparent forwarding with zero business semantic modification.
 
@@ -416,3 +416,9 @@ go vet ./...
 - **Accurate Domain Scoping**: PAC routing rules only intercept official GBF domains, standard Akamai CDN, and Steam CDN domains. Unrelated traffic is untouched.
 - **Business Semantic Transparency**: All dynamic APIs (gacha, battles, quests, settlements, `/ob/r` heartbeats) pass through verbatim with zero payload modification, zero mock responses, and zero custom proxy headers.
 - **Disclaimer**: GBF-Accelerator is an open-source network optimization and local static caching middleware. It does not modify game data, frontend scripts, or game memory. Please comply with Cygames' terms of service. Use at your own risk.
+
+---
+
+## License
+
+- Effective from this license update onward (including subsequent releases), **GBF-Accelerator** is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**; see [LICENSE](LICENSE) for full terms. Previously released versions and prior community-contributed documentation (such as `docs/MAC_LINUX_NOGUI.md`) remain available under the `MIT` License, while Android patcher toolchain notices remain governed by `THIRD_PARTY_LICENSES.md`.
