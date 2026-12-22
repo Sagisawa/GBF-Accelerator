@@ -449,6 +449,9 @@ func (pe *PrefetchEngine) maybeEnqueueDiscoveryWithDepth(host, path string, data
 	case pe.discoveryCh <- prefetchCandidate{host: host, path: path, data: data, depth: depth}:
 	default:
 		// Queue full, drop without delaying foreground path
+		if pe.srv != nil && pe.srv.stats != nil {
+			pe.srv.stats.IncDiscoveryQueueDrop()
+		}
 	}
 }
 
@@ -502,6 +505,9 @@ func (pe *PrefetchEngine) MaybeEnqueueGameData(req *http.Request, targetHost str
 	case pe.discoveryCh <- cand:
 	default:
 		// Queue full, drop without delaying foreground path
+		if pe.srv != nil && pe.srv.stats != nil {
+			pe.srv.stats.IncDiscoveryQueueDrop()
+		}
 	}
 }
 
@@ -722,7 +728,7 @@ func (pe *PrefetchEngine) dispatchDiscoveredRefsWithDepth(refs []discoveredRef, 
 		h, p, prio := r.host, r.path, r.prio
 		ns, _ := NormalizeAssetNamespace(h)
 		cleanP, _, _ := strings.Cut(p, "?")
-		if pe.srv.cacheMgr.HasCacheWithNamespace(ns, cleanP) {
+		if pe.srv.cacheMgr.HasIndexedCacheWithNamespace(ns, cleanP) {
 			if ci := pe.srv.cacheMgr.PeekAnyRAMWithNamespace(ns, cleanP); ci != nil {
 				// Already resident in RAM: still cascade P1 scripts (depth 0 -> 1) so
 				// referenced battle sprites on disk can be warmed into RAM Probation.
@@ -735,6 +741,9 @@ func (pe *PrefetchEngine) dispatchDiscoveredRefsWithDepth(refs []discoveredRef, 
 				select {
 				case pe.diskWarmCh <- prefetchItem{prio: prio, host: h, path: cleanP, depth: depth}:
 				default:
+					if pe.srv.stats != nil {
+						pe.srv.stats.IncDiskWarmQueueDrop()
+					}
 				}
 			}
 			continue
@@ -757,6 +766,9 @@ func (pe *PrefetchEngine) dispatchDiscoveredRefsWithDepth(refs []discoveredRef, 
 		if !pe.enqueueTask(prefetchItem{prio: prio, host: h, path: p, depth: depth}) {
 			// Queue full, drop and release inflight key
 			pe.removeInflight(key)
+			if pe.srv.stats != nil {
+				pe.srv.stats.IncPrefetchQueueDrop()
+			}
 		}
 	}
 }
@@ -892,6 +904,9 @@ func (pe *PrefetchEngine) EnqueueForegroundDiskWarm(host, urlPath string) {
 		fromForeground: true,
 	}:
 	default:
+		if pe.srv != nil && pe.srv.stats != nil {
+			pe.srv.stats.IncDiskWarmQueueDrop()
+		}
 	}
 }
 
@@ -913,6 +928,9 @@ func (pe *PrefetchEngine) diskWarmWorker() {
 			}
 			ns, _ := NormalizeAssetNamespace(item.host)
 			ci, warmed := pe.srv.cacheMgr.WarmSingleDiskItem(ns, item.path, maxDiskWarmItemBytes)
+			if warmed {
+				pe.srv.stats.IncDiskWarmSuccess()
+			}
 			if !warmed && item.depth < 1 && item.prio == 1 {
 				// A concurrent depth=1 warm (e.g. manifest -> twin CJS) or foreground read
 				// may have admitted this script into RAM ahead of the depth=0 warm task.

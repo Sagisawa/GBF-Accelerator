@@ -13,23 +13,35 @@ import (
 )
 
 type cachedHTTPDate struct {
-	sec int64
-	str string
+	sec   int64
+	str   string
+	slice []string
 }
 
 var httpDateCache atomic.Pointer[cachedHTTPDate]
 
-// fastHTTPDateString returns a RFC 1123 GMT date string cached at 1-second granularity
-// to avoid repeated time formatting allocations on high-frequency cache hits.
-func fastHTTPDateString() string {
+func loadCachedHTTPDate() *cachedHTTPDate {
 	now := time.Now()
 	sec := now.Unix()
 	if cur := httpDateCache.Load(); cur != nil && cur.sec == sec {
-		return cur.str
+		return cur
 	}
 	s := now.UTC().Format(http.TimeFormat)
-	httpDateCache.Store(&cachedHTTPDate{sec: sec, str: s})
-	return s
+	next := &cachedHTTPDate{sec: sec, str: s, slice: []string{s}}
+	httpDateCache.Store(next)
+	return next
+}
+
+// fastHTTPDateString returns a RFC 1123 GMT date string cached at 1-second granularity
+// to avoid repeated time formatting allocations on high-frequency cache hits.
+func fastHTTPDateString() string {
+	return loadCachedHTTPDate().str
+}
+
+// fastHTTPDateSlice returns a pre-allocated single-element slice holding the cached
+// RFC 1123 GMT date string for zero-allocation HTTP/2 header assignment.
+func fastHTTPDateSlice() []string {
+	return loadCachedHTTPDate().slice
 }
 
 type h2ConnMetaKey struct{}

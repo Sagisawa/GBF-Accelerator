@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 type call struct {
@@ -22,7 +23,8 @@ type singleFlightShard struct {
 }
 
 type SingleFlight struct {
-	shards [singleFlightShardCount]singleFlightShard
+	shards     [singleFlightShardCount]singleFlightShard
+	sharedHits atomic.Int64
 }
 
 func NewSingleFlight() *SingleFlight {
@@ -58,6 +60,7 @@ func (g *SingleFlight) DoContext(ctx context.Context, key string, fn func() (int
 	if c, ok := shard.m[key]; ok {
 		c.dups++
 		c.waiters++
+		g.sharedHits.Add(1)
 		shard.mu.Unlock()
 		if ctx == nil {
 			<-c.done
@@ -126,6 +129,15 @@ func (g *SingleFlight) Waiters(key string) int {
 		return c.waiters
 	}
 	return -1
+}
+
+// SharedHits returns the cumulative count of duplicate requests that coalesced
+// onto an already in-flight SingleFlight leader instead of issuing a second fetch.
+func (g *SingleFlight) SharedHits() int64 {
+	if g == nil {
+		return 0
+	}
+	return g.sharedHits.Load()
 }
 
 // Forget tells singleflight to forget about a key. Future calls

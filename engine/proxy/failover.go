@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +47,7 @@ type UpstreamRuntimeStatus struct {
 }
 
 type failoverManager struct {
+	fastEnabled atomic.Bool
 	mu sync.Mutex
 	enabled bool
 	backupConfigured bool
@@ -76,6 +78,7 @@ func (m *failoverManager) configure(enabled, backupConfigured bool, threshold ti
 	defer m.mu.Unlock()
 
 	m.enabled = enabled && backupConfigured
+	m.fastEnabled.Store(m.enabled)
 	m.backupConfigured = backupConfigured
 	if threshold < 0 { threshold = 0 }
 	if consecutive < 1 { consecutive = 1 }
@@ -99,6 +102,9 @@ func (m *failoverManager) activeRoute() failoverRoute {
 }
 
 func (m *failoverManager) routeForRequest(allowRecovery bool, now time.Time) (failoverRoute, bool) {
+	if !m.fastEnabled.Load() {
+		return failoverRoutePrimary, false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -112,6 +118,9 @@ func (m *failoverManager) routeForRequest(allowRecovery bool, now time.Time) (fa
 }
 
 func (m *failoverManager) observe(route failoverRoute, trial bool, elapsed time.Duration, err error, now time.Time) *failoverTransition {
+	if !m.fastEnabled.Load() {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -169,6 +178,9 @@ func (m *failoverManager) observe(route failoverRoute, trial bool, elapsed time.
 }
 
 func (m *failoverManager) isEnabled() bool {
+	if !m.fastEnabled.Load() {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.enabled && m.backupConfigured
@@ -181,6 +193,9 @@ func (m *failoverManager) getThreshold() time.Duration {
 }
 
 func (m *failoverManager) observeInFlightTimeout(route failoverRoute, trial bool, now time.Time) *failoverTransition {
+	if !m.fastEnabled.Load() {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

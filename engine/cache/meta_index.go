@@ -19,9 +19,11 @@ import (
 const MetaIndexFileName = ".gbf_meta_index.v1"
 
 const (
-	MetaIndexVersion1     = 1
-	MetaIndexVersion2     = 2
-	FlagMetaIndexComplete = 1 << 0
+	MetaIndexVersion1         = 1
+	MetaIndexVersion2         = 2
+	FlagMetaIndexComplete     = 1 << 0
+	metaIndexEntryFlagCECheck = byte(1 << 3)
+	metaIndexMinFlushInterval = 30 * time.Second
 )
 
 var metaIndexMagic = [8]byte{'G', 'B', 'F', 'I', 'D', 'X', '0', '1'}
@@ -119,6 +121,13 @@ func (m *Manager) loadMetaIndexFromBase(base string, expectedGen uint64) int {
 		return 0
 	}
 
+	m.persistMu.RLock()
+	initialMismatch := m.generation != expectedGen
+	m.persistMu.RUnlock()
+	if initialMismatch {
+		return 0
+	}
+
 	m.metaIndexComplete.Store((flags & FlagMetaIndexComplete) != 0)
 	payloadBytes := raw[payloadOffset:payloadEnd]
 	payloadStr := string(payloadBytes)
@@ -127,7 +136,19 @@ func (m *Manager) loadMetaIndexFromBase(base string, expectedGen uint64) int {
 	internMap["gbf"] = "gbf"
 	internMap["gzip"] = "gzip"
 
-	loaded := 0
+	type parsedMetaItem struct {
+		key   string
+		entry diskMetaEntry
+	}
+	var shardBatches [diskMetaShardCount][]parsedMetaItem
+	estPerShard := int(count)/diskMetaShardCount + 4
+	if estPerShard > diskMetaShardMaxItems {
+		estPerShard = diskMetaShardMaxItems
+	}
+	for i := range shardBatches {
+		shardBatches[i] = make([]parsedMetaItem, 0, estPerShard)
+	}
+
 	for i := uint32(0); i < count; i++ {
 		ramKey, ok := readStringLPCursor(payloadStr, &pos)
 		if !ok {
@@ -175,17 +196,10 @@ func (m *Manager) loadMetaIndexFromBase(base string, expectedGen uint64) int {
 		ct = internMetaStr(internMap, ct)
 		ce = internMetaStr(internMap, ce)
 
-		m.persistMu.RLock()
-		genMismatch := m.generation != expectedGen
-		m.persistMu.RUnlock()
-		if genMismatch {
-			return loaded
-		}
-
-		shard := m.diskMetaShard(ramKey)
-		shard.mu.Lock()
-		if _, exists := shard.items[ramKey]; !exists && len(shard.items) < diskMetaShardMaxItems {
-			shard.items[ramKey] = diskMetaEntry{
+		shardIdx := int(fnv32(ramKey) & (diskMetaShardCount - 1))
+		shardBatches[shardIdx] = append(shardBatches[shardIdx], parsedMetaItem{
+			key: ramKey,
+			entry: diskMetaEntry{
 				namespace:       ns,
 				mtimeNano:       mtimeNano,
 				size:            size,
@@ -197,10 +211,32 @@ func (m *Manager) loadMetaIndexFromBase(base string, expectedGen uint64) int {
 				exists:          entryFlags&1 != 0,
 				hasMeta:         entryFlags&2 != 0,
 				verified:        entryFlags&4 != 0,
+				ceChecked:       entryFlags&metaIndexEntryFlagCECheck != 0,
+			},
+		})
+	}
+
+	loaded := 0
+	for shardIdx := range shardBatches {
+		batch := shardBatches[shardIdx]
+		if len(batch) == 0 {
+			continue
+		}
+		m.persistMu.RLock()
+		if m.generation != expectedGen {
+			m.persistMu.RUnlock()
+			return loaded
+		}
+		shard := &m.diskMetaShards[shardIdx]
+		shard.mu.Lock()
+		for _, item := range batch {
+			if _, exists := shard.items[item.key]; !exists && len(shard.items) < diskMetaShardMaxItems {
+				shard.items[item.key] = item.entry
+				loaded++
 			}
-			loaded++
 		}
 		shard.mu.Unlock()
+		m.persistMu.RUnlock()
 	}
 	if loaded > 0 {
 		m.metaIndexLoaded.Store(true)
@@ -332,6 +368,9 @@ func (m *Manager) saveMetaIndex(blocking bool) error {
 		if item.val.verified {
 			flags |= 4
 		}
+		if item.val.ceChecked {
+			flags |= metaIndexEntryFlagCECheck
+		}
 		_ = buf.WriteByte(flags)
 	}
 
@@ -374,6 +413,7 @@ func (m *Manager) saveMetaIndex(blocking bool) error {
 	if registered {
 		m.popTempFileToken(tmpPath)
 	}
+	m.metaLastFlushUnixNano.Store(time.Now().UnixNano())
 	removeStrayMetaIndexExt(indexPath)
 	return nil
 }
@@ -389,13 +429,18 @@ func (m *Manager) flushMetaIndexOnClose() {
 
 func (m *Manager) markMetaIndexDirty() {
 	m.metaIndexDirty.Store(true)
-	if m.metaWritesSinceFlush.Add(1)%512 == 0 {
+	if m.metaWritesSinceFlush.Add(1) >= 512 {
+		lastFlush := m.metaLastFlushUnixNano.Load()
+		if lastFlush > 0 && time.Since(time.Unix(0, lastFlush)) < metaIndexMinFlushInterval {
+			return
+		}
 		select {
 		case <-m.stopPersist:
 			return
 		default:
 		}
 		if m.metaPeriodicFlushInFlight.CompareAndSwap(false, true) {
+			m.metaWritesSinceFlush.Store(0)
 			go func() {
 				defer m.metaPeriodicFlushInFlight.Store(false)
 				_ = m.saveMetaIndex(false)
@@ -570,6 +615,7 @@ func (m *Manager) BackfillMetaIndex(fg ForegroundWaiter, cancelCh <-chan struct{
 				exists:          true,
 				hasMeta:         true,
 				verified:        true,
+				ceChecked:       meta.ContentEncoding != "",
 			}
 			added++
 		}

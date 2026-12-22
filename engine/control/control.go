@@ -686,6 +686,11 @@ func (c *ControlServer) handleRoute(w http.ResponseWriter, req *http.Request) {
 			c.handleTelemetry(w, req)
 			return
 		}
+	case "/api/telemetry/detail":
+		if req.Method == http.MethodGet {
+			c.handleTelemetryDetail(w, req)
+			return
+		}
 	case "/api/logs":
 		if req.Method == http.MethodGet {
 			c.handleLogs(w, req)
@@ -2673,6 +2678,120 @@ func (c *ControlServer) handleTelemetry(w http.ResponseWriter, req *http.Request
 	c.sendJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":        true,
 		"telemetry": c.getTelemetrySummary(),
+	})
+}
+
+func formatLatencyPercentiles(lat telemetry.LatencyPercentiles) map[string]interface{} {
+	return map[string]interface{}{
+		"p50_ms":  round2(lat.P50),
+		"p95_ms":  round2(lat.P95),
+		"p99_ms":  round2(lat.P99),
+		"avg_ms":  round2(lat.Avg),
+		"min_ms":  round2(lat.Min),
+		"max_ms":  round2(lat.Max),
+		"samples": lat.Samples,
+	}
+}
+
+func formatHistogramSnapshot(h telemetry.HistogramSnapshot) map[string]interface{} {
+	return map[string]interface{}{
+		"samples":    h.Samples,
+		"avg_ms":     round2(h.AvgMs),
+		"max_ms":     round2(h.MaxMs),
+		"est_p50_ms": round2(h.EstP50Ms),
+		"est_p95_ms": round2(h.EstP95Ms),
+		"est_p99_ms": round2(h.EstP99Ms),
+		"buckets":    h.Buckets,
+	}
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func (c *ControlServer) getTelemetryDetail() map[string]interface{} {
+	var persistDrops int64
+	var singleFlightShared int64
+	if c.cacheMgr != nil {
+		persistDrops = c.cacheMgr.PersistDrops()
+		if sf := c.cacheMgr.SingleFlight(); sf != nil {
+			singleFlightShared = sf.SharedHits()
+		}
+	}
+	var prefetchQueueLen int
+	if c.proxySrv != nil {
+		prefetchQueueLen = c.proxySrv.PrefetchQueueLen()
+	}
+
+	ramTotal := c.stats.RAMHits.Load()
+	ramBoost := c.stats.RAMBoostHits.Load()
+	ramSLRU := ramTotal - ramBoost
+	if ramSLRU < 0 {
+		ramSLRU = 0
+	}
+
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	var lastPauseMS float64
+	if mem.NumGC > 0 {
+		lastPauseMS = round2(float64(mem.PauseNs[(mem.NumGC+255)%256]) / 1e6)
+	}
+
+	enabled := true
+	if c.cfgMgr != nil {
+		enabled = c.cfgMgr.Get().EnableAPITelemetry
+	}
+
+	return map[string]interface{}{
+		"enabled": enabled,
+		"paths": map[string]interface{}{
+			"api":              formatLatencyPercentiles(c.stats.APILatencySnapshot()),
+			"asset_miss_ttfb":  formatLatencyPercentiles(c.stats.AssetMissTTFBSnapshot()),
+			"ram_hit":          formatHistogramSnapshot(c.stats.RAMHitHistogramSnapshot()),
+			"disk_hit":         formatHistogramSnapshot(c.stats.DiskHitHistogramSnapshot()),
+			"not_modified_304": formatHistogramSnapshot(c.stats.NotModifiedHistogramSnapshot()),
+		},
+		"upstream_stages": map[string]interface{}{
+			"dns":     formatLatencyPercentiles(c.stats.UpstreamDNSSnapshot()),
+			"connect": formatLatencyPercentiles(c.stats.UpstreamConnectSnapshot()),
+			"tls":     formatLatencyPercentiles(c.stats.UpstreamTLSSnapshot()),
+			"ttfb":    formatLatencyPercentiles(c.stats.UpstreamTTFBSnapshot()),
+		},
+		"cache_breakdown": map[string]interface{}{
+			"ram_boost_hits":      ramBoost,
+			"ram_slru_hits":       ramSLRU,
+			"disk_hits":           c.stats.DiskHits.Load(),
+			"not_modified_hits":   c.stats.NotModifiedHits.Load(),
+			"cache_misses":        c.stats.CacheMisses.Load(),
+			"singleflight_shared": singleFlightShared,
+			"disk_warm_successes": c.stats.DiskWarmSuccesses.Load(),
+			"prefetch_requests":   c.stats.PrefetchRequests.Load(),
+			"prefetch_successes":  c.stats.PrefetchSuccesses.Load(),
+			"prefetch_reused":     c.stats.PrefetchReused.Load(),
+		},
+		"queues": map[string]interface{}{
+			"persist_drops":      persistDrops,
+			"prefetch_drops":     c.stats.PrefetchQueueDrops.Load(),
+			"discovery_drops":    c.stats.DiscoveryQueueDrops.Load(),
+			"disk_warm_drops":    c.stats.DiskWarmQueueDrops.Load(),
+			"log_drops":          c.stats.LogDrops.Load(),
+			"prefetch_queue_len": prefetchQueueLen,
+		},
+		"runtime": map[string]interface{}{
+			"goroutines":       runtime.NumGoroutine(),
+			"heap_alloc_mb":    round2(float64(mem.HeapAlloc) / (1024 * 1024)),
+			"heap_inuse_mb":    round2(float64(mem.HeapInuse) / (1024 * 1024)),
+			"sys_mb":           round2(float64(mem.Sys) / (1024 * 1024)),
+			"num_gc":           mem.NumGC,
+			"gc_pause_last_ms": lastPauseMS,
+		},
+	}
+}
+
+func (c *ControlServer) handleTelemetryDetail(w http.ResponseWriter, req *http.Request) {
+	c.sendJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":     true,
+		"detail": c.getTelemetryDetail(),
 	})
 }
 

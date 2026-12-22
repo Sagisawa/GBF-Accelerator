@@ -11,7 +11,197 @@ import (
 // latencySampleCap bounds the in-memory ring buffer of upstream request latencies.
 // Only the most recent samples are kept for percentile computation; this keeps the
 // proxy datapath memory footprint constant regardless of total request volume.
-const latencySampleCap = 512
+const (
+	latencySampleCap       = 512
+	detailLatencySampleCap = 256
+)
+
+type cachedLogTime struct {
+	sec int64
+	str string
+}
+
+var logTimeCache atomic.Pointer[cachedLogTime]
+
+func fastLogTimeString() string {
+	now := time.Now()
+	sec := now.Unix()
+	if cur := logTimeCache.Load(); cur != nil && cur.sec == sec {
+		return cur.str
+	}
+	s := now.Format("15:04:05")
+	logTimeCache.Store(&cachedLogTime{sec: sec, str: s})
+	return s
+}
+
+type latencyRing struct {
+	mu    sync.Mutex
+	cap   int
+	buf   []float64
+	idx   int
+	count int
+}
+
+func (r *latencyRing) Record(ms float64) {
+	if ms < 0 {
+		ms = 0
+	}
+	r.mu.Lock()
+	if r.buf == nil {
+		c := r.cap
+		if c <= 0 {
+			c = detailLatencySampleCap
+		}
+		r.buf = make([]float64, c)
+	}
+	r.buf[r.idx] = ms
+	r.idx = (r.idx + 1) % len(r.buf)
+	if r.count < len(r.buf) {
+		r.count++
+	}
+	r.mu.Unlock()
+}
+
+func (r *latencyRing) Snapshot() LatencyPercentiles {
+	r.mu.Lock()
+	n := r.count
+	if n == 0 {
+		r.mu.Unlock()
+		return LatencyPercentiles{}
+	}
+	data := make([]float64, n)
+	copy(data, r.buf[:n])
+	r.mu.Unlock()
+	return computePercentiles(data)
+}
+
+func computePercentiles(data []float64) LatencyPercentiles {
+	n := len(data)
+	if n == 0 {
+		return LatencyPercentiles{}
+	}
+	sort.Float64s(data)
+	var sum float64
+	for _, v := range data {
+		sum += v
+	}
+	pick := func(q float64) float64 {
+		if n == 1 {
+			return data[0]
+		}
+		idx := int(q*float64(n-1) + 0.5)
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= n {
+			idx = n - 1
+		}
+		return data[idx]
+	}
+	return LatencyPercentiles{
+		P50:     pick(0.50),
+		P95:     pick(0.95),
+		P99:     pick(0.99),
+		Avg:     sum / float64(n),
+		Min:     data[0],
+		Max:     data[n-1],
+		Samples: n,
+	}
+}
+
+// histUpperBoundsUS defines the 7 finite upper bounds (in microseconds) for the
+// lock-free local latency histogram; bucket 7 captures samples > 50 ms.
+var histUpperBoundsUS = [7]int64{100, 500, 1000, 2000, 5000, 10000, 50000}
+var histUpperBoundsMS = [7]float64{0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 50.0}
+var histBucketLabels = [8]string{"<=0.1ms", "<=0.5ms", "<=1ms", "<=2ms", "<=5ms", "<=10ms", "<=50ms", ">50ms"}
+
+// LatencyHistogram is a lock-free, zero-allocation fixed-bucket latency recorder
+// designed for ultra-hot local cache paths (RAM, Disk, 304) where taking a global
+// mutex would introduce contention.
+type LatencyHistogram struct {
+	buckets     [8]atomic.Int64
+	count       atomic.Int64
+	totalMicros atomic.Int64
+	maxMicros   atomic.Int64
+}
+
+// HistogramSnapshot summarizes a LatencyHistogram at a point in time.
+type HistogramSnapshot struct {
+	Samples  int64            `json:"samples"`
+	AvgMs    float64          `json:"avg_ms"`
+	MaxMs    float64          `json:"max_ms"`
+	EstP50Ms float64          `json:"est_p50_ms"`
+	EstP95Ms float64          `json:"est_p95_ms"`
+	EstP99Ms float64          `json:"est_p99_ms"`
+	Buckets  map[string]int64 `json:"buckets"`
+}
+
+func (h *LatencyHistogram) Observe(d time.Duration) {
+	us := d.Microseconds()
+	if us < 0 {
+		us = 0
+	}
+	idx := 7
+	for i, bound := range histUpperBoundsUS {
+		if us <= bound {
+			idx = i
+			break
+		}
+	}
+	h.buckets[idx].Add(1)
+	h.count.Add(1)
+	h.totalMicros.Add(us)
+	for {
+		cur := h.maxMicros.Load()
+		if us <= cur {
+			break
+		}
+		if h.maxMicros.CompareAndSwap(cur, us) {
+			break
+		}
+	}
+}
+
+func (h *LatencyHistogram) Snapshot() HistogramSnapshot {
+	var counts [8]int64
+	var total int64
+	for i := range counts {
+		counts[i] = h.buckets[i].Load()
+		total += counts[i]
+	}
+	bucketsMap := make(map[string]int64, len(histBucketLabels))
+	for i, label := range histBucketLabels {
+		bucketsMap[label] = counts[i]
+	}
+	if total == 0 {
+		return HistogramSnapshot{Buckets: bucketsMap}
+	}
+	maxMs := float64(h.maxMicros.Load()) / 1000.0
+	avgMs := float64(h.totalMicros.Load()) / float64(total) / 1000.0
+	pickBucket := func(q float64) float64 {
+		target := int64(float64(total-1)*q) + 1
+		var acc int64
+		for i, c := range counts {
+			acc += c
+			if acc >= target {
+				if i < len(histUpperBoundsMS) {
+					return histUpperBoundsMS[i]
+				}
+				return maxMs
+			}
+		}
+		return maxMs
+	}
+	return HistogramSnapshot{
+		Samples:  total,
+		AvgMs:    avgMs,
+		MaxMs:    maxMs,
+		EstP50Ms: pickBucket(0.50),
+		EstP95Ms: pickBucket(0.95),
+		EstP99Ms: pickBucket(0.99),
+		Buckets:  bucketsMap,
+	}
+}
 
 // LatencyPercentiles summarizes the recently observed upstream request latencies.
 // All values are in milliseconds. Samples is the number of data points used.
@@ -57,11 +247,18 @@ type Stats struct {
 	TotalAssets            atomic.Int64
 	TotalHits              atomic.Int64
 	RAMHits                atomic.Int64
+	RAMBoostHits           atomic.Int64
 	DiskHits               atomic.Int64
+	NotModifiedHits        atomic.Int64
 	CacheMisses            atomic.Int64
 	PrefetchRequests       atomic.Int64
 	PrefetchSuccesses      atomic.Int64
 	PrefetchReused         atomic.Int64
+	DiskWarmSuccesses      atomic.Int64
+	PrefetchQueueDrops     atomic.Int64
+	DiscoveryQueueDrops    atomic.Int64
+	DiskWarmQueueDrops     atomic.Int64
+	LogDrops               atomic.Int64
 	APIRetries             atomic.Int64
 	ActiveAPICount         atomic.Int32
 	ActiveForegroundAssets atomic.Int32
@@ -94,6 +291,17 @@ type Stats struct {
 	latBuf   []float64
 	latIdx   int
 	latCount int
+
+	// Granular per-path & per-stage telemetry (additive; exposed via /api/telemetry/detail).
+	apiLatRing          latencyRing
+	assetMissTTFBRing   latencyRing
+	upstreamDNSRing     latencyRing
+	upstreamConnectRing latencyRing
+	upstreamTLSRing     latencyRing
+	upstreamTTFBRing    latencyRing
+	ramHitHist          LatencyHistogram
+	diskHitHist         LatencyHistogram
+	notModifiedHist     LatencyHistogram
 
 	closeOnce sync.Once
 }
@@ -128,10 +336,82 @@ func (s *Stats) IncRAMHit() {
 	s.RAMHits.Add(1)
 }
 
+func (s *Stats) IncRAMBoostHit() {
+	s.TotalHits.Add(1)
+	s.RAMHits.Add(1)
+	s.RAMBoostHits.Add(1)
+}
+
 func (s *Stats) IncDiskHit() {
 	s.TotalHits.Add(1)
 	s.DiskHits.Add(1)
 }
+
+func (s *Stats) IncNotModifiedHit() {
+	s.NotModifiedHits.Add(1)
+}
+
+func (s *Stats) IncDiskWarmSuccess() {
+	s.DiskWarmSuccesses.Add(1)
+}
+
+func (s *Stats) IncPrefetchQueueDrop() {
+	s.PrefetchQueueDrops.Add(1)
+}
+
+func (s *Stats) IncDiscoveryQueueDrop() {
+	s.DiscoveryQueueDrops.Add(1)
+}
+
+func (s *Stats) IncDiskWarmQueueDrop() {
+	s.DiskWarmQueueDrops.Add(1)
+}
+
+func (s *Stats) RecordRAMHitLatency(d time.Duration) {
+	s.ramHitHist.Observe(d)
+}
+
+func (s *Stats) RecordDiskHitLatency(d time.Duration) {
+	s.diskHitHist.Observe(d)
+}
+
+func (s *Stats) RecordNotModifiedLatency(d time.Duration) {
+	s.notModifiedHist.Observe(d)
+}
+
+func (s *Stats) RecordAPILatency(d time.Duration) {
+	s.apiLatRing.Record(float64(d) / float64(time.Millisecond))
+}
+
+func (s *Stats) RecordAssetMissTTFB(d time.Duration) {
+	s.assetMissTTFBRing.Record(float64(d) / float64(time.Millisecond))
+}
+
+func (s *Stats) RecordUpstreamDNS(d time.Duration) {
+	s.upstreamDNSRing.Record(float64(d) / float64(time.Millisecond))
+}
+
+func (s *Stats) RecordUpstreamConnect(d time.Duration) {
+	s.upstreamConnectRing.Record(float64(d) / float64(time.Millisecond))
+}
+
+func (s *Stats) RecordUpstreamTLS(d time.Duration) {
+	s.upstreamTLSRing.Record(float64(d) / float64(time.Millisecond))
+}
+
+func (s *Stats) RecordUpstreamTTFB(d time.Duration) {
+	s.upstreamTTFBRing.Record(float64(d) / float64(time.Millisecond))
+}
+
+func (s *Stats) APILatencySnapshot() LatencyPercentiles       { return s.apiLatRing.Snapshot() }
+func (s *Stats) AssetMissTTFBSnapshot() LatencyPercentiles    { return s.assetMissTTFBRing.Snapshot() }
+func (s *Stats) UpstreamDNSSnapshot() LatencyPercentiles      { return s.upstreamDNSRing.Snapshot() }
+func (s *Stats) UpstreamConnectSnapshot() LatencyPercentiles  { return s.upstreamConnectRing.Snapshot() }
+func (s *Stats) UpstreamTLSSnapshot() LatencyPercentiles      { return s.upstreamTLSRing.Snapshot() }
+func (s *Stats) UpstreamTTFBSnapshot() LatencyPercentiles     { return s.upstreamTTFBRing.Snapshot() }
+func (s *Stats) RAMHitHistogramSnapshot() HistogramSnapshot   { return s.ramHitHist.Snapshot() }
+func (s *Stats) DiskHitHistogramSnapshot() HistogramSnapshot  { return s.diskHitHist.Snapshot() }
+func (s *Stats) NotModifiedHistogramSnapshot() HistogramSnapshot { return s.notModifiedHist.Snapshot() }
 
 func (s *Stats) IncMiss() {
 	s.CacheMisses.Add(1)
@@ -273,7 +553,7 @@ func (s *Stats) CheckAndRecordPrefetchReused(path string) {
 
 func (s *Stats) Log(level, msg string) {
 	entry := LogEntry{
-		Time:  time.Now().Format("15:04:05"),
+		Time:  fastLogTimeString(),
 		Level: level,
 		Msg:   msg,
 	}
@@ -283,6 +563,7 @@ func (s *Stats) Log(level, msg string) {
 	case s.logChan <- entry:
 	default:
 		// Drop log entry when queue is congested to protect proxy datapath latency
+		s.LogDrops.Add(1)
 	}
 }
 
@@ -438,31 +719,5 @@ func (s *Stats) LatencySnapshot() LatencyPercentiles {
 	copy(data, s.latBuf[:n])
 	s.latMu.Unlock()
 
-	sort.Float64s(data)
-	var sum float64
-	for _, v := range data {
-		sum += v
-	}
-	pick := func(q float64) float64 {
-		if n == 1 {
-			return data[0]
-		}
-		idx := int(q*float64(n-1) + 0.5)
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= n {
-			idx = n - 1
-		}
-		return data[idx]
-	}
-	return LatencyPercentiles{
-		P50:     pick(0.50),
-		P95:     pick(0.95),
-		P99:     pick(0.99),
-		Avg:     sum / float64(n),
-		Min:     data[0],
-		Max:     data[n-1],
-		Samples: n,
-	}
+	return computePercentiles(data)
 }

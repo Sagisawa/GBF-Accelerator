@@ -92,9 +92,12 @@ type Manager struct {
 	metaIndexLoaded           atomic.Bool
 	metaIndexComplete         atomic.Bool
 	metaWritesSinceFlush      atomic.Int64
+	metaLastFlushUnixNano     atomic.Int64
 	metaPeriodicFlushInFlight atomic.Bool
 	metaBackfillStarted       atomic.Bool
 	metaBackfillWg            sync.WaitGroup
+	persistDrops              atomic.Int64
+	ceBodyProbes              atomic.Int64
 }
 
 func (m *Manager) SetBeforeClearAllRemoveHookForTest(hook func(relPath string)) {
@@ -212,6 +215,7 @@ type diskMetaEntry struct {
 	exists          bool
 	hasMeta         bool
 	verified        bool
+	ceChecked       bool
 }
 
 func isDiskFileOwnedByNamespace(ns, cleanKey string, extMeta diskMeta, hasExt bool) bool {
@@ -275,6 +279,7 @@ func (m *Manager) recordDiskPresence(key string, mtimeNano int64, size int64) {
 			entry.etag = ""
 			entry.lastModified = ""
 			entry.verified = false
+			entry.ceChecked = false
 		}
 		entry.exists = true
 		entry.mtimeNano = mtimeNano
@@ -335,6 +340,23 @@ func (m *Manager) deleteDiskMeta(key string) {
 	if existed {
 		m.metaIndexDirty.Store(true)
 	}
+}
+
+func (m *Manager) markDiskMetaCEChecked(key string, mtimeNano, size int64, ce string) {
+	shard := m.diskMetaShard(key)
+	shard.mu.Lock()
+	if cur, exists := shard.items[key]; exists && cur.hasMeta && cur.mtimeNano == mtimeNano && cur.size == size {
+		changed := !cur.ceChecked || cur.contentEncoding != ce
+		cur.contentEncoding = ce
+		cur.ceChecked = true
+		shard.items[key] = cur
+		shard.mu.Unlock()
+		if changed && ce != "" {
+			m.metaIndexDirty.Store(true)
+		}
+		return
+	}
+	shard.mu.Unlock()
 }
 
 func (m *Manager) clearConflictingPhysicalPathState(ns, cleanKey string) {
@@ -546,6 +568,8 @@ func (m *Manager) resetVolatileState(reason string) {
 	m.metaIndexComplete.Store(false)
 	m.metaIndexDirty.Store(false)
 	m.metaBackfillStarted.Store(false)
+	m.metaWritesSinceFlush.Store(0)
+	m.metaLastFlushUnixNano.Store(0)
 }
 
 func (m *Manager) isMetaIndexComplete() bool {
@@ -596,6 +620,15 @@ func (m *Manager) RAMBudget() *RAMBudget {
 
 func (m *Manager) SingleFlight() *SingleFlight {
 	return m.sf
+}
+
+// PersistDrops returns the cumulative count of async disk persistence tasks
+// dropped because persistQueue was full.
+func (m *Manager) PersistDrops() int64 {
+	if m == nil {
+		return 0
+	}
+	return m.persistDrops.Load()
 }
 
 func sanitizeNamespace(ns string) string {
@@ -699,6 +732,36 @@ func (m *Manager) resolvePathWithNamespace(ns, urlPath string) (string, bool) {
 
 func (m *Manager) HasCache(urlPath string) bool {
 	return m.HasCacheWithNamespace("gbf", urlPath)
+}
+
+// HasIndexedCacheWithNamespace provides an index-first cache existence check for
+// background prefetching. For standard gbf paths already indexed in diskMetaShards,
+// it avoids redundant os.Stat syscalls while falling back to HasCacheWithNamespace
+// on index misses or shared hosts/ paths.
+func (m *Manager) HasIndexedCacheWithNamespace(ns, urlPath string) bool {
+	normNS, cleanKey, ok := canonicalizeNSAndKey(ns, urlPath)
+	if !ok {
+		return false
+	}
+	ramKey := makeRAMKey(normNS, cleanKey)
+	if m.residentPool != nil && m.residentPool.Enabled() {
+		if _, exists := m.residentPool.Get(ramKey); exists {
+			return true
+		}
+	}
+	if m.ramEnabled.Load() && m.ramCache.Contains(ramKey) {
+		return true
+	}
+	if m.isMissing(ramKey) {
+		return false
+	}
+	isSharedHostsPath := normNS != "gbf" || strings.HasPrefix(cleanKey, "hosts/")
+	if !isSharedHostsPath {
+		if meta, exists := m.getDiskMeta(ramKey); exists && meta.exists && meta.size > 0 && (meta.namespace == "" || meta.namespace == normNS) {
+			return true
+		}
+	}
+	return m.HasCacheWithNamespace(normNS, cleanKey)
 }
 
 func (m *Manager) HasCacheWithNamespace(ns, urlPath string) bool {
@@ -1014,7 +1077,23 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 		if etag == "" {
 			etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 		}
-		ce := ensureEncodingFromBody(filePath, meta.contentEncoding)
+		ce := meta.contentEncoding
+		if ce == "" && !meta.ceChecked {
+			var checked bool
+			ce, checked = m.ensureEncodingFromBody(filePath, ce)
+			if checked {
+				m.persistMu.RLock()
+				shard := m.tokenShardByCanon(tok.canonKey)
+				shard.mu.Lock()
+				if isTokenValidLocked(shard, tok, m.generation) {
+					if !isSharedHostsPath || checkDiskFileOwnership(normNS, cleanKey, filePath) {
+						m.markDiskMetaCEChecked(ramKey, mtimeNano, size, ce)
+					}
+				}
+				shard.mu.Unlock()
+				m.persistMu.RUnlock()
+			}
+		}
 		return &CacheItem{
 			Key:             ramKey,
 			ContentType:     ct,
@@ -1059,7 +1138,7 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 	if etag == "" {
 		etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 	}
-	ce := ensureEncodingFromBody(filePath, meta.ContentEncoding)
+	ce, ceChecked := m.ensureEncodingFromBody(filePath, meta.ContentEncoding)
 
 	// Populate in-memory index for future fast lookups only if opToken is still valid
 	m.persistMu.RLock()
@@ -1088,6 +1167,7 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 		exists:          true,
 		hasMeta:         true,
 		verified:        true,
+		ceChecked:       ceChecked,
 	})
 	shard.mu.Unlock()
 	m.persistMu.RUnlock()
@@ -1231,6 +1311,7 @@ func (m *Manager) VerifyAndGetMetadataWithNamespace(ns, urlPath string) (*CacheI
 									exists:          true,
 									hasMeta:         true,
 									verified:        altMeta.verified,
+									ceChecked:       altMeta.ceChecked,
 								})
 							}
 						}
@@ -1278,8 +1359,8 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 	var hasExt bool
 	var fi os.FileInfo
 	var mtimeNano, size int64
-	var magic [2]byte
-	var nMagic int
+	var head [32]byte
+	var nHead int
 
 	if isSharedHostsPath {
 		m.persistMu.RLock()
@@ -1302,7 +1383,7 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 		}
 		mtimeNano = fi.ModTime().UnixNano()
 		size = fi.Size()
-		nMagic, _ = io.ReadFull(f, magic[:])
+		nHead, _ = io.ReadFull(f, head[:])
 		_ = f.Close()
 		metaBytes, rErr := os.ReadFile(extPath)
 		shard.mu.Unlock()
@@ -1331,7 +1412,7 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 		}
 		mtimeNano = fi.ModTime().UnixNano()
 		size = fi.Size()
-		nMagic, _ = io.ReadFull(f, magic[:])
+		nHead, _ = io.ReadFull(f, head[:])
 		_ = f.Close()
 		if metaBytes, err := os.ReadFile(extPath); err == nil {
 			if meta, ok := parseExtFile(metaBytes); ok {
@@ -1365,11 +1446,19 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 	if etag == "" {
 		etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 	}
-	if nMagic >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		contentEncoding = "gzip"
-	} else if contentEncoding == "gzip" {
-		contentEncoding = ""
+	normalizedCE, ceOK := NormalizeContentEncoding(head[:nHead], contentEncoding)
+	if !ceOK {
+		m.deleteDiskMeta(ramKey)
+		if m.autoRepair.Load() {
+			_ = os.Remove(filePath)
+			_ = os.Remove(extPath)
+			if m.residentPool != nil {
+				m.residentPool.Delete(ramKey)
+			}
+		}
+		return nil, fmt.Errorf("cache entry encoding conflict: %s", filePath)
 	}
+	contentEncoding = normalizedCE
 
 	m.persistMu.RLock()
 	shard := m.tokenShardByCanon(tok.canonKey)
@@ -1398,6 +1487,7 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 			exists:          true,
 			hasMeta:         true,
 			verified:        true,
+			ceChecked:       true,
 		})
 		_ = writeDiskExtFile(filePath, diskMeta{
 			Namespace:       normNS,
@@ -1520,6 +1610,7 @@ func (m *Manager) GetWithNamespace(ns, urlPath string) (*CacheItem, string) {
 							exists:          true,
 							hasMeta:         true,
 							verified:        altMeta.verified,
+							ceChecked:       true,
 						})
 					}
 				}
@@ -1767,6 +1858,7 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 				exists:          true,
 				hasMeta:         true,
 				verified:        true,
+				ceChecked:       true,
 			})
 			if !extVerified {
 				_ = writeDiskExtFile(filePath, diskMeta{
@@ -2156,6 +2248,7 @@ func (m *Manager) saveRAMWithNamespaceAndValidation(ns, urlPath string, headers 
 	}:
 	default:
 		// Queue full, drop disk persist without delaying foreground
+		m.persistDrops.Add(1)
 	}
 
 	return item, true
@@ -2341,6 +2434,7 @@ func (m *Manager) saveToDiskWithNSAndToken(ns, cleanKey, filePath string, header
 			exists:          true,
 			hasMeta:         true,
 			verified:        true,
+			ceChecked:       true,
 		})
 	}
 	m.clearConflictingPhysicalPathState(normNS, normKey)
@@ -2491,6 +2585,7 @@ func (m *Manager) OpenDiskStream(ns, urlPath string) (io.ReadCloser, int64, erro
 							exists:          true,
 							hasMeta:         true,
 							verified:        true,
+							ceChecked:       extMeta.ContentEncoding != "",
 						})
 					}
 					shard.mu.Unlock()
@@ -2663,6 +2758,20 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 	}
 
 	ramKey := makeRAMKey(ns, cleanKey)
+	rawCE := getHeader(headers, "content-encoding")
+	var head [32]byte
+	var nHead int
+	if f, err := os.Open(tmpFilePath); err == nil {
+		nHead, _ = io.ReadFull(f, head[:])
+		_ = f.Close()
+	}
+	ce, ceOK := NormalizeContentEncoding(head[:nHead], rawCE)
+	if !ceOK {
+		_ = os.Remove(tmpFilePath)
+		m.deleteDiskMeta(ramKey)
+		return nil, false
+	}
+
 	m.clearConflictingPhysicalPathState(ns, cleanKey)
 	isSharedHostsPath := ns != "gbf" || strings.HasPrefix(cleanKey, "hosts/")
 
@@ -2670,18 +2779,6 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 		_ = os.Remove(tmpFilePath)
 		m.deleteDiskMeta(ramKey)
 		return nil, false
-	}
-
-	ce := getHeader(headers, "content-encoding")
-	if ce == "gzip" {
-		var magic [2]byte
-		if f, err := os.Open(filePath); err == nil {
-			n, _ := io.ReadFull(f, magic[:])
-			_ = f.Close()
-			if n < 2 || magic[0] != 0x1f || magic[1] != 0x8b {
-				ce = ""
-			}
-		}
 	}
 	etag := getHeader(headers, "etag")
 	if etag == "" {
@@ -2729,6 +2826,7 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 			exists:          true,
 			hasMeta:         true,
 			verified:        true,
+			ceChecked:       true,
 		})
 	}
 	m.clearConflictingPhysicalPathState(ns, cleanKey)
@@ -2945,28 +3043,32 @@ func readRootHead(root *os.Root, rel string, n int) ([]byte, error) {
 // ensureEncodingFromBody backfills a missing Content-Encoding by reading only the
 // leading magic bytes. Metadata fast paths must never return an empty tag for a
 // compressed body, otherwise the proxy serves an undecodable stream. When the tag
-// is already present no file I/O happens.
-func ensureEncodingFromBody(filePath, ce string) string {
+// is already present no file I/O happens. Returns (normalizedCE, checked), where
+// checked is true only when ce was already non-empty or the file header was read.
+func (m *Manager) ensureEncodingFromBody(filePath, ce string) (string, bool) {
 	if ce != "" {
-		return ce
+		return ce, true
+	}
+	if m != nil {
+		m.ceBodyProbes.Add(1)
 	}
 	f, err := os.Open(filePath)
 	if err != nil {
-		return ce
+		return ce, false
 	}
 	defer f.Close()
 	var head [4]byte
 	n, err := io.ReadFull(f, head[:])
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return ce
+		return ce, false
 	}
 	if n == 0 {
-		return ce
+		return ce, false
 	}
 	if norm, ok := NormalizeContentEncoding(head[:n], ce); ok {
-		return norm
+		return norm, true
 	}
-	return ce
+	return ce, true
 }
 
 // auditEncodingTag compares the persisted Content-Encoding tag with the body magic.
