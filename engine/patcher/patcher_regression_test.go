@@ -24,6 +24,52 @@ func TestDefaultComponentSpecs_UsesAssetsTag(t *testing.T) {
 	}
 }
 
+func TestDefaultComponentSpecs_ReflectsReleaseOverrides(t *testing.T) {
+	origSHA := CanonicalModuleSHA256
+	origSize := CanonicalModuleSize
+	origTag := AssetsTag
+	t.Cleanup(func() {
+		CanonicalModuleSHA256 = origSHA
+		CanonicalModuleSize = origSize
+		AssetsTag = origTag
+	})
+
+	CanonicalModuleSHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	CanonicalModuleSize = "5340000"
+	AssetsTag = "v9.9.9"
+
+	specs := GetDefaultComponentSpecs()
+	var mod *ComponentSpec
+	for i := range specs {
+		if specs[i].ID == "module" {
+			mod = &specs[i]
+			break
+		}
+	}
+	if mod == nil {
+		t.Fatal("module spec not found")
+	}
+	if mod.SHA256 != CanonicalModuleSHA256 {
+		t.Fatalf("expected SHA256 %s, got %s", CanonicalModuleSHA256, mod.SHA256)
+	}
+	if mod.Size != 5340000 {
+		t.Fatalf("expected Size 5340000, got %d", mod.Size)
+	}
+	wantURL := "https://github.com/" + AssetsRepo + "/releases/download/v9.9.9/xposed-release.apk"
+	if mod.URL != wantURL {
+		t.Fatalf("expected URL %s, got %s", wantURL, mod.URL)
+	}
+	if !strings.Contains(mod.Description, "v9.9.9") {
+		t.Fatalf("expected Description to contain v9.9.9, got %q", mod.Description)
+	}
+
+	// Invalid size falls back cleanly to default positive size.
+	CanonicalModuleSize = "not-a-number"
+	if got := canonicalModuleSizeBytes(); got <= 0 {
+		t.Fatalf("expected positive fallback module size, got %d", got)
+	}
+}
+
 func TestValidateHostAppApk_RejectsInvalidOrNonHostApk(t *testing.T) {
 	tempDir := t.TempDir()
 	fakeApk := filepath.Join(tempDir, "fake-host.apk")

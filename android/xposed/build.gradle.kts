@@ -14,10 +14,32 @@ android {
         versionName = "2.6.1"
     }
 
+    val ciKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+    val hasCiKeystore = ciKeystorePath.isNotEmpty()
+
+    signingConfigs {
+        if (hasCiKeystore) {
+            create("ciRelease") {
+                val ksFile = file(ciKeystorePath)
+                require(ksFile.exists() && ksFile.isFile) {
+                    "ANDROID_KEYSTORE_PATH points to a missing file: ${ksFile.absolutePath}"
+                }
+                storeFile = ksFile
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() } ?: "android"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotEmpty() } ?: "androiddebugkey"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasCiKeystore) {
+                signingConfigs.getByName("ciRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

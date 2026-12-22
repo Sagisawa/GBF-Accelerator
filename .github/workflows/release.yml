@@ -1,0 +1,646 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Target release tag (e.g. v2.7.0; leave empty to use AppVersion from engine/config/config.go)"
+        required: false
+        type: string
+        default: ""
+      release_title:
+        description: "Optional Chinese release title override (e.g. v2.7.0 - 核心修复与优化)"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Run full test, build, and checksum verification without syncing companion assets or creating a GitHub Release"
+        required: false
+        type: boolean
+        default: false
+      skip_assets_sync:
+        description: "Skip publishing xposed-release.apk to Sagisawa/GBF-Accelerator-Assets"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version: ${{ steps.meta.outputs.version }}
+      release_title: ${{ steps.meta.outputs.release_title }}
+      notes_file: ${{ steps.meta.outputs.notes_file }}
+      module_version_code: ${{ steps.meta.outputs.module_version_code }}
+      dry_run: ${{ steps.flags.outputs.dry_run }}
+      skip_assets_sync: ${{ steps.flags.outputs.skip_assets_sync }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Resolve workflow flags
+        id: flags
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_SKIP_ASSETS_SYNC: ${{ inputs.skip_assets_sync }}
+        run: |
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            echo "target_tag=${REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+            echo "skip_assets_sync=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "target_tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+            if [[ "${INPUT_DRY_RUN}" == "true" ]]; then
+              echo "dry_run=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "dry_run=false" >> "$GITHUB_OUTPUT"
+            fi
+            if [[ "${INPUT_SKIP_ASSETS_SYNC}" == "true" ]]; then
+              echo "skip_assets_sync=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "skip_assets_sync=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Validate version alignment and release notes
+        id: meta
+        env:
+          TARGET_TAG: ${{ steps.flags.outputs.target_tag }}
+          TITLE_OVERRIDE: ${{ inputs.release_title }}
+        run: |
+          python3 .github/scripts/validate_release.py \
+            --tag "${TARGET_TAG}" \
+            --title "${TITLE_OVERRIDE}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  build-web:
+    name: Web test & build
+    runs-on: ubuntu-latest
+    needs: validate
+
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run frontend unit tests
+        run: npm test -- --run
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  test-go-linux:
+    name: Go checks (Linux + cross-build)
+    runs-on: ubuntu-latest
+    needs: [validate, build-web]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Sync embedded web assets
+        run: |
+          rm -rf engine/ui/dist/assets
+          mkdir -p engine/ui/dist
+          cp -r web/dist/* engine/ui/dist/
+          cp gbf_accelerator.ico engine/ui/icon.ico
+          cp gbf_accelerator.ico engine/ui/dist/favicon.ico
+
+      - name: Shell syntax checks
+        run: |
+          bash -n install_ca.sh
+          bash -n build.sh
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: Go test, race, and vet
+        working-directory: engine
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Cross-compile verification
+        working-directory: engine
+        run: |
+          for target in windows/amd64 linux/amd64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            echo "[*] Verifying cross-compile for ${os}/${arch}..."
+            CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build ./...
+          done
+
+  test-go-macos:
+    name: Go checks (macOS)
+    runs-on: macos-15-intel
+    needs: [validate, build-web]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Sync embedded web assets
+        run: |
+          rm -rf engine/ui/dist/assets
+          mkdir -p engine/ui/dist
+          cp -r web/dist/* engine/ui/dist/
+          cp gbf_accelerator.ico engine/ui/icon.ico
+          cp gbf_accelerator.ico engine/ui/dist/favicon.ico
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: Go test, race, and vet
+        working-directory: engine
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+          go test -race -count=1 ./...
+
+  build-android:
+    name: Build Android Xposed APK
+    runs-on: ubuntu-latest
+    needs: [validate, build-web]
+    outputs:
+      apk_sha256: ${{ steps.hash.outputs.apk_sha256 }}
+      apk_sha256_upper: ${{ steps.hash.outputs.apk_sha256_upper }}
+      apk_size_bytes: ${{ steps.hash.outputs.apk_size_bytes }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Sync embedded web assets for Android Go core
+        run: |
+          rm -rf engine/ui/dist/assets
+          mkdir -p engine/ui/dist
+          cp -r web/dist/* engine/ui/dist/
+          cp gbf_accelerator.ico engine/ui/icon.ico
+          cp gbf_accelerator.ico engine/ui/dist/favicon.ico
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Android signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          if [[ -n "${KEYSTORE_B64}" ]]; then
+            ks_path="${RUNNER_TEMP_DIR}/android-release.keystore"
+            printf '%s' "${KEYSTORE_B64}" | tr -d '[:space:]' | base64 -d > "${ks_path}"
+            chmod 600 "${ks_path}"
+            echo "ANDROID_KEYSTORE_PATH=${ks_path}" >> "$GITHUB_ENV"
+            echo "[+] Decoded signing keystore from ANDROID_KEYSTORE_BASE64 secret."
+          elif [[ "${DRY_RUN}" == "true" ]]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; using ephemeral runner debug keystore for dry-run only."
+          else
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret. Refusing to sign a release APK with an ephemeral runner debug keystore."
+            exit 1
+          fi
+
+      - name: Run Android unit tests and build release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :xposed:testDebugUnitTest :xposed:assembleRelease --no-daemon
+
+      - name: Verify APK signature and compute checksum
+        id: hash
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+        run: |
+          apk_src="android/xposed/build/outputs/apk/release/xposed-release.apk"
+          if [[ ! -f "${apk_src}" ]]; then
+            echo "::error::Expected APK not found at ${apk_src}"
+            exit 1
+          fi
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          apksigner_bin=""
+          if [[ -n "${sdk_root}" && -d "${sdk_root}/build-tools" ]]; then
+            apksigner_bin=$(find "${sdk_root}/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1 || true)
+          fi
+          if [[ -n "${apksigner_bin}" ]]; then
+            echo "[*] Verifying APK signature via ${apksigner_bin}..."
+            "${apksigner_bin}" verify --print-certs "${apk_src}"
+          fi
+
+          apk_sha_lower=$(sha256sum "${apk_src}" | awk '{print tolower($1)}')
+          apk_sha_upper=$(printf '%s' "${apk_sha_lower}" | tr '[:lower:]' '[:upper:]')
+          apk_size=$(stat -c '%s' "${apk_src}")
+
+          mkdir -p staging/android
+          cp "${apk_src}" "staging/android/xposed-release.apk"
+          cp "${apk_src}" "staging/android/GBF_Accelerator_${TAG_NAME}_Xposed_arm64.apk"
+
+          echo "apk_sha256=${apk_sha_lower}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256_upper=${apk_sha_upper}" >> "$GITHUB_OUTPUT"
+          echo "apk_size_bytes=${apk_size}" >> "$GITHUB_OUTPUT"
+          echo "[+] Built xposed-release.apk (${apk_size} bytes, SHA-256: ${apk_sha_upper})"
+
+      - name: Cleanup keystore
+        if: always()
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: rm -f "${RUNNER_TEMP_DIR}/android-release.keystore"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: |
+            staging/android/xposed-release.apk
+            staging/android/GBF_Accelerator_${{ needs.validate.outputs.tag_name }}_Xposed_arm64.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    name: Build Windows GUI package
+    runs-on: windows-latest
+    needs: [validate, build-web, build-android]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: Build Windows GUI archive
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          APK_SHA256: ${{ needs.build-android.outputs.apk_sha256 }}
+          APK_SIZE_BYTES: ${{ needs.build-android.outputs.apk_size_bytes }}
+        run: |
+          $extraLdFlags = "-X gbf-proxy/patcher.CanonicalModuleSHA256=$env:APK_SHA256 -X gbf-proxy/patcher.CanonicalModuleSize=$env:APK_SIZE_BYTES -X gbf-proxy/patcher.AssetsTag=$env:TAG_NAME"
+          & .\build.ps1 -Target windows -SkipCompanionAssets -ExtraLdFlags $extraLdFlags
+
+          $zipPath = "release/GBF_Accelerator_$($env:TAG_NAME)_GUI.zip"
+          if (-not (Test-Path $zipPath)) {
+            throw "Expected Windows release archive not found: $zipPath"
+          }
+
+          # Verify ldflags injected CanonicalModuleSHA256 into the compiled binary.
+          $exeFullPath = (Resolve-Path "bin/GBF_Accelerator.exe").Path
+          $exeBytes = [System.IO.File]::ReadAllBytes($exeFullPath)
+          $exeAscii = [System.Text.Encoding]::ASCII.GetString($exeBytes)
+          if ($exeAscii.IndexOf($env:APK_SHA256, [System.StringComparison]::Ordinal) -lt 0) {
+            throw "Injected CanonicalModuleSHA256 ($env:APK_SHA256) was not found in $exeFullPath"
+          }
+          Write-Host "[+] Verified CanonicalModuleSHA256 injection in $exeFullPath"
+
+      - name: Upload Windows GUI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-gui
+          path: release/GBF_Accelerator_${{ needs.validate.outputs.tag_name }}_GUI.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS Universal 2 package
+    runs-on: macos-15
+    needs: [validate, build-web, build-android]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: Build macOS Universal 2 archive
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          APK_SHA256: ${{ needs.build-android.outputs.apk_sha256 }}
+          APK_SIZE_BYTES: ${{ needs.build-android.outputs.apk_size_bytes }}
+        run: |
+          export GBF_EXTRA_LDFLAGS="-X gbf-proxy/patcher.CanonicalModuleSHA256=${APK_SHA256} -X gbf-proxy/patcher.CanonicalModuleSize=${APK_SIZE_BYTES} -X gbf-proxy/patcher.AssetsTag=${TAG_NAME}"
+          bash ./build.sh
+
+          zip_path="release/GBF_Accelerator_${TAG_NAME}_macOS_universal2.zip"
+          if [[ ! -f "${zip_path}" ]]; then
+            echo "::error::Expected macOS release archive not found: ${zip_path}"
+            exit 1
+          fi
+
+          # Verify universal2 architectures.
+          lipo_out=$(lipo -info bin/GBF_Accelerator_darwin_universal)
+          echo "[+] lipo -info: ${lipo_out}"
+          [[ "${lipo_out}" == *"arm64"* && "${lipo_out}" == *"x86_64"* ]]
+
+          # Verify ldflags injected CanonicalModuleSHA256 into both arch slices.
+          python3 - "${APK_SHA256}" <<'PY'
+          import sys
+          needle = sys.argv[1].encode("ascii")
+          for bin_path in ("bin/GBF_Accelerator_darwin_arm64", "bin/GBF_Accelerator_darwin_amd64"):
+              with open(bin_path, "rb") as fh:
+                  if needle not in fh.read():
+                      raise SystemExit(f"Injected CanonicalModuleSHA256 missing in {bin_path}")
+              print(f"[+] Verified CanonicalModuleSHA256 injection in {bin_path}")
+          PY
+
+          # Verify packaged .app bundle codesign integrity.
+          verify_dir="${RUNNER_TEMP}/verify_macos_app"
+          rm -rf "${verify_dir}"
+          mkdir -p "${verify_dir}"
+          unzip -q "${zip_path}" -d "${verify_dir}"
+          codesign --verify --deep --strict --verbose=2 "${verify_dir}/GBF_Accelerator.app"
+
+      - name: Upload macOS Universal 2 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal2
+          path: release/GBF_Accelerator_${{ needs.validate.outputs.tag_name }}_macOS_universal2.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sync companion assets & create Draft Release
+    runs-on: ubuntu-latest
+    needs:
+      - validate
+      - test-go-linux
+      - test-go-macos
+      - build-android
+      - build-windows
+      - build-macos
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Assemble strict 3-asset whitelist and render release notes
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          NOTES_FILE: ${{ needs.validate.outputs.notes_file }}
+        run: |
+          mkdir -p dist companion rendered
+          cp "artifacts/windows-gui/GBF_Accelerator_${TAG_NAME}_GUI.zip" "dist/"
+          cp "artifacts/macos-universal2/GBF_Accelerator_${TAG_NAME}_macOS_universal2.zip" "dist/"
+          cp "artifacts/android-apk/GBF_Accelerator_${TAG_NAME}_Xposed_arm64.apk" "dist/"
+          cp "artifacts/android-apk/xposed-release.apk" "companion/xposed-release.apk"
+
+          asset_count=$(ls -1 dist | wc -l)
+          if [[ "${asset_count}" -ne 3 ]]; then
+            echo "::error::Expected exactly 3 whitelisted release assets in dist/, found ${asset_count}"
+            ls -la dist
+            exit 1
+          fi
+
+          python3 .github/scripts/render_release_notes.py \
+            --notes "${NOTES_FILE}" \
+            --version "${VERSION}" \
+            --win "dist/GBF_Accelerator_${TAG_NAME}_GUI.zip" \
+            --mac "dist/GBF_Accelerator_${TAG_NAME}_macOS_universal2.zip" \
+            --apk "dist/GBF_Accelerator_${TAG_NAME}_Xposed_arm64.apk" \
+            --out "rendered/release_notes.md" \
+            --summary-json "rendered/summary.json"
+
+      - name: Upload rendered release notes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-release-notes
+          path: |
+            rendered/release_notes.md
+            rendered/summary.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Sync xposed-release.apk to Sagisawa/GBF-Accelerator-Assets
+        if: needs.validate.outputs.dry_run != 'true' && needs.validate.outputs.skip_assets_sync != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.ASSETS_REPO_TOKEN }}
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+        run: |
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "::error::Missing ASSETS_REPO_TOKEN secret required to publish xposed-release.apk to Sagisawa/GBF-Accelerator-Assets."
+            exit 1
+          fi
+
+          if gh release view "${TAG_NAME}" --repo Sagisawa/GBF-Accelerator-Assets >/dev/null 2>&1; then
+            echo "[*] Companion release ${TAG_NAME} already exists; updating xposed-release.apk with --clobber..."
+            gh release upload "${TAG_NAME}" "companion/xposed-release.apk" \
+              --repo Sagisawa/GBF-Accelerator-Assets \
+              --clobber
+          else
+            echo "[*] Creating companion release ${TAG_NAME} in Sagisawa/GBF-Accelerator-Assets..."
+            gh release create "${TAG_NAME}" "companion/xposed-release.apk" \
+              --repo Sagisawa/GBF-Accelerator-Assets \
+              --title "${TAG_NAME}" \
+              --notes "GBF-Accelerator companion Xposed module ${TAG_NAME}"
+          fi
+
+      - name: Create Draft GitHub Release
+        id: draft
+        if: needs.validate.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          RELEASE_TITLE: ${{ needs.validate.outputs.release_title }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          existing_info=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+            | python3 -c '
+          import json, os, sys
+          tag = os.environ["TAG_NAME"]
+          for rel in json.load(sys.stdin):
+              if rel.get("tag_name") == tag:
+                  rel_id = rel["id"]
+                  is_draft = str(rel["draft"]).lower()
+                  print(f"{rel_id} {is_draft}")
+                  break
+          ')
+
+          if [[ -n "${existing_info}" ]]; then
+            rel_id="${existing_info%% *}"
+            is_draft="${existing_info##* }"
+            if [[ "${is_draft}" != "true" ]]; then
+              echo "::error::Published release ${TAG_NAME} already exists (id=${rel_id}); refusing to overwrite."
+              exit 1
+            fi
+            echo "[*] Removing existing draft release (id=${rel_id}) for ${TAG_NAME} before recreating..."
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}"
+          fi
+
+          gh release create "${TAG_NAME}" \
+            "dist/GBF_Accelerator_${TAG_NAME}_GUI.zip" \
+            "dist/GBF_Accelerator_${TAG_NAME}_macOS_universal2.zip" \
+            "dist/GBF_Accelerator_${TAG_NAME}_Xposed_arm64.apk" \
+            --draft \
+            --target "${TARGET_SHA}" \
+            --title "${RELEASE_TITLE}" \
+            --notes-file "rendered/release_notes.md"
+
+          draft_url=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+            | python3 -c '
+          import json, os, sys
+          tag = os.environ["TAG_NAME"]
+          want_title = os.environ["RELEASE_TITLE"]
+          want_assets = {
+              f"GBF_Accelerator_{tag}_GUI.zip",
+              f"GBF_Accelerator_{tag}_macOS_universal2.zip",
+              f"GBF_Accelerator_{tag}_Xposed_arm64.apk",
+          }
+          for rel in json.load(sys.stdin):
+              if rel.get("tag_name") == tag and rel.get("draft"):
+                  rel_name = rel.get("name")
+                  got_assets = {a["name"] for a in rel.get("assets", [])}
+                  if rel_name != want_title:
+                      raise SystemExit(f"Release title mismatch: {rel_name} != {want_title}")
+                  if got_assets != want_assets:
+                      raise SystemExit(f"Release asset set mismatch: {got_assets} != {want_assets}")
+                  print(rel["html_url"])
+                  sys.exit(0)
+          raise SystemExit(f"Failed to verify created draft release for {tag}")
+          ')
+
+          echo "url=${draft_url}" >> "$GITHUB_OUTPUT"
+          echo "[+] Draft Release created and verified: ${draft_url}"
+
+      - name: Write workflow summary
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          RELEASE_TITLE: ${{ needs.validate.outputs.release_title }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          SKIP_ASSETS_SYNC: ${{ needs.validate.outputs.skip_assets_sync }}
+          DRAFT_URL: ${{ steps.draft.outputs.url }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+
+          with open("rendered/summary.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          dry_run = os.environ["DRY_RUN"] == "true"
+          skip_assets = os.environ["SKIP_ASSETS_SYNC"] == "true"
+          draft_url = os.environ.get("DRAFT_URL", "")
+
+          print(f"## Release Summary: `{os.environ['TAG_NAME']}`")
+          print()
+          print(f"- Title: {os.environ['RELEASE_TITLE']}")
+          print(f"- Mode: {'Dry Run (no release published)' if dry_run else 'Draft Release created (awaiting human publish)'}")
+          if not dry_run:
+              print(f"- Companion Assets Repo (`Sagisawa/GBF-Accelerator-Assets`): {'Skipped' if skip_assets else 'Synced (`xposed-release.apk`)'}")
+              print(f"- Draft Release URL: {draft_url}")
+          print()
+          print("| Asset | Size | SHA-256 |")
+          print("| :--- | :--- | :--- |")
+          for a in data["assets"]:
+              print(f"| `{a['name']}` | {a['size_mb']} | `{a['sha256']}` |")
+          if not dry_run:
+              print()
+              print("> Review the Draft Release title, notes, checksums, and 3 assets on GitHub, then click **Publish release**.")
+          PY

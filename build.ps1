@@ -25,8 +25,10 @@ param (
     [switch]$RebuildWeb,
     [switch]$Console,
     [switch]$SkipZip,
+    [switch]$SkipCompanionAssets,
     [switch]$BundleTools,
     [switch]$BundleJre,
+    [string]$ExtraLdFlags = "",
     [ValidateSet("windows", "darwin", "all")]
     [string]$Target = "windows"
 )
@@ -117,6 +119,10 @@ function Build-Windows {
     $LdFlags = "-s -w"
     if (-not $Console) {
         $LdFlags += " -H=windowsgui"
+    }
+    $ResolvedExtraLdFlags = if (-not [string]::IsNullOrWhiteSpace($ExtraLdFlags)) { $ExtraLdFlags } else { $env:GBF_EXTRA_LDFLAGS }
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedExtraLdFlags)) {
+        $LdFlags += " " + $ResolvedExtraLdFlags.Trim()
     }
 
     # Compile Windows PE icon resource if windres is available
@@ -214,49 +220,51 @@ function Build-Windows {
     }
 
     # Stage jre-windows-x64.zip as release asset if JBR / Java 21+ is available
-    $JbrCandidates = @(
-        "C:\Program Files\Android\Android Studio\jbr",
-        $env:JAVA_HOME
-    )
-    $JbrFound = $null
-    foreach ($cand in $JbrCandidates) {
-        if ($cand -and (Test-Path (Join-Path $cand "bin\java.exe"))) {
-            $JbrFound = $cand
-            break
-        }
-    }
-    if ($JbrFound) {
-        $JreZip = Join-Path $ReleaseDir "jre-windows-x64.zip"
-        if (-not (Test-Path $JreZip)) {
-            Write-Host ("[+] Generating jre-windows-x64.zip from {0}..." -f $JbrFound) -ForegroundColor Cyan
-            Compress-Archive -Path (Join-Path $JbrFound "*") -DestinationPath $JreZip -Force
-            Write-Host ("[+] JRE release asset generated: {0} ({1:F2} MB)" -f $JreZip, ((Get-Item $JreZip).Length / 1MB)) -ForegroundColor Green
-        }
-    }
-
-    # Stage lightweight platform-tools archive as release asset
     $AdbExe = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
     if (-not $AdbExe -and (Test-Path "C:\platform-tools\adb.exe")) {
         $AdbExe = "C:\platform-tools\adb.exe"
     }
-    if ($AdbExe) {
-        $AdbDir = Split-Path $AdbExe
-        $PtZip = Join-Path $ReleaseDir "platform-tools-windows.zip"
-        if (Test-Path $PtZip) { Remove-Item $PtZip -Force }
-        $PtStageParent = Join-Path $ReleaseDir "staging_platform_tools"
-        $PtStage = Join-Path $PtStageParent "platform-tools"
-        if (Test-Path $PtStageParent) { Remove-Item $PtStageParent -Recurse -Force }
-        New-Item -ItemType Directory -Path $PtStage -Force | Out-Null
-        Copy-Item (Join-Path $AdbDir "adb.exe") $PtStage -Force
-        if (Test-Path (Join-Path $AdbDir "AdbWinApi.dll")) {
-            Copy-Item (Join-Path $AdbDir "AdbWinApi.dll") $PtStage -Force
+    if (-not $SkipCompanionAssets) {
+        $JbrCandidates = @(
+            "C:\Program Files\Android\Android Studio\jbr",
+            $env:JAVA_HOME
+        )
+        $JbrFound = $null
+        foreach ($cand in $JbrCandidates) {
+            if ($cand -and (Test-Path (Join-Path $cand "bin\java.exe"))) {
+                $JbrFound = $cand
+                break
+            }
         }
-        if (Test-Path (Join-Path $AdbDir "AdbWinUsbApi.dll")) {
-            Copy-Item (Join-Path $AdbDir "AdbWinUsbApi.dll") $PtStage -Force
+        if ($JbrFound) {
+            $JreZip = Join-Path $ReleaseDir "jre-windows-x64.zip"
+            if (-not (Test-Path $JreZip)) {
+                Write-Host ("[+] Generating jre-windows-x64.zip from {0}..." -f $JbrFound) -ForegroundColor Cyan
+                Compress-Archive -Path (Join-Path $JbrFound "*") -DestinationPath $JreZip -Force
+                Write-Host ("[+] JRE release asset generated: {0} ({1:F2} MB)" -f $JreZip, ((Get-Item $JreZip).Length / 1MB)) -ForegroundColor Green
+            }
         }
-        Compress-Archive -Path $PtStage -DestinationPath $PtZip -Force
-        Remove-Item $PtStageParent -Recurse -Force
-        Write-Host ("[+] Platform-tools release asset generated: {0} ({1:F2} MB)" -f $PtZip, ((Get-Item $PtZip).Length / 1MB)) -ForegroundColor Green
+
+        # Stage lightweight platform-tools archive as release asset
+        if ($AdbExe) {
+            $AdbDir = Split-Path $AdbExe
+            $PtZip = Join-Path $ReleaseDir "platform-tools-windows.zip"
+            if (Test-Path $PtZip) { Remove-Item $PtZip -Force }
+            $PtStageParent = Join-Path $ReleaseDir "staging_platform_tools"
+            $PtStage = Join-Path $PtStageParent "platform-tools"
+            if (Test-Path $PtStageParent) { Remove-Item $PtStageParent -Recurse -Force }
+            New-Item -ItemType Directory -Path $PtStage -Force | Out-Null
+            Copy-Item (Join-Path $AdbDir "adb.exe") $PtStage -Force
+            if (Test-Path (Join-Path $AdbDir "AdbWinApi.dll")) {
+                Copy-Item (Join-Path $AdbDir "AdbWinApi.dll") $PtStage -Force
+            }
+            if (Test-Path (Join-Path $AdbDir "AdbWinUsbApi.dll")) {
+                Copy-Item (Join-Path $AdbDir "AdbWinUsbApi.dll") $PtStage -Force
+            }
+            Compress-Archive -Path $PtStage -DestinationPath $PtZip -Force
+            Remove-Item $PtStageParent -Recurse -Force
+            Write-Host ("[+] Platform-tools release asset generated: {0} ({1:F2} MB)" -f $PtZip, ((Get-Item $PtZip).Length / 1MB)) -ForegroundColor Green
+        }
     }
 
     if ($BundleTools) {
@@ -368,9 +376,15 @@ function Build-DarwinArch ([string]$Arch) {
     $env:GOOS = "darwin"
     $env:GOARCH = $Arch
 
+    $DarwinLdFlags = "-s -w"
+    $ResolvedExtraLdFlags = if (-not [string]::IsNullOrWhiteSpace($ExtraLdFlags)) { $ExtraLdFlags } else { $env:GBF_EXTRA_LDFLAGS }
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedExtraLdFlags)) {
+        $DarwinLdFlags += " " + $ResolvedExtraLdFlags.Trim()
+    }
+
     Push-Location $EngineDir
     try {
-        go build -ldflags "-s -w" -o $DarwinBin .
+        go build -ldflags $DarwinLdFlags -o $DarwinBin .
         if ($LASTEXITCODE -ne 0) {
             throw "go build darwin/$Arch failed with exit code $LASTEXITCODE"
         }

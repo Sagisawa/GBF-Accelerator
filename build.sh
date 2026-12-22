@@ -37,15 +37,20 @@ if [[ -f "${ROOT_DIR}/gbf_accelerator.ico" ]]; then
     cp "${ROOT_DIR}/gbf_accelerator.ico" "${UI_DIST_DIR}/favicon.ico"
 fi
 
+BASE_LDFLAGS="-s -w"
+if [[ -n "${GBF_EXTRA_LDFLAGS:-}" ]]; then
+    BASE_LDFLAGS="${BASE_LDFLAGS} ${GBF_EXTRA_LDFLAGS}"
+fi
+
 echo "[*] Compiling native binary..."
-(cd "${ENGINE_DIR}" && CGO_ENABLED=0 go build -ldflags "-s -w" -o "${BIN_DIR}/GBF_Accelerator" .)
+(cd "${ENGINE_DIR}" && CGO_ENABLED=0 go build -ldflags "${BASE_LDFLAGS}" -o "${BIN_DIR}/GBF_Accelerator" .)
 echo "[+] Compilation complete: ${BIN_DIR}/GBF_Accelerator"
 
 # If running on macOS or requested, build macOS universal / releases
 if [[ "$(uname -s)" == "Darwin" ]] || [[ "${1:-}" == "--release" ]] || [[ "${2:-}" == "--release" ]]; then
     echo "[*] Compiling macOS arm64 and amd64 binaries..."
-    (cd "${ENGINE_DIR}" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w" -o "${BIN_DIR}/GBF_Accelerator_darwin_arm64" .)
-    (cd "${ENGINE_DIR}" && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "-s -w" -o "${BIN_DIR}/GBF_Accelerator_darwin_amd64" .)
+    (cd "${ENGINE_DIR}" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "${BASE_LDFLAGS}" -o "${BIN_DIR}/GBF_Accelerator_darwin_arm64" .)
+    (cd "${ENGINE_DIR}" && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "${BASE_LDFLAGS}" -o "${BIN_DIR}/GBF_Accelerator_darwin_amd64" .)
 
     if ! command -v lipo >/dev/null 2>&1; then
         echo "[-] lipo command not found; cannot package universal2 release on this host. Official universal2 release archives must be built on macOS." >&2
