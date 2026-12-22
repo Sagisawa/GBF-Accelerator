@@ -4652,6 +4652,14 @@ func (s *ProxyServer) handleDynamicAPI(w io.Writer, req *http.Request, targetHos
 		uri = "/" + uri
 	}
 	s.stats.Log("INFO", fmt.Sprintf("[BYPASS-API] %d %s %s%s (%dms, %s, %s)", resp.StatusCode, req.Method, targetHost, uri, elapsed, protoStr, reusedStr))
+	if fetchErr != nil {
+		// Headers are already committed. HTTP/1.1 closes the connection on an
+		// interrupted response; HTTP/2 must reset this stream instead of ending
+		// it normally with an incomplete body.
+		if _, ok := w.(*h2ResponseWriter); ok {
+			panic(http.ErrAbortHandler)
+		}
+	}
 	return keepAlive
 }
 
