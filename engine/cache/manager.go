@@ -54,6 +54,8 @@ type persistTask struct {
 	filePath   string
 	headers    map[string]string
 	data       []byte
+	extOnly    bool
+	extMeta    diskMeta
 	generation uint64
 	token      opToken
 }
@@ -519,6 +521,45 @@ func (m *Manager) Close() {
 	})
 }
 
+func (m *Manager) executePersistTask(task *persistTask) {
+	if task == nil {
+		return
+	}
+	if task.extOnly {
+		m.persistExtOnlyWithToken(task.ns, task.cleanKey, task.filePath, task.extMeta, task.generation, task.token)
+		return
+	}
+	m.saveToDiskWithNSAndToken(task.ns, task.cleanKey, task.filePath, task.headers, task.data, task.generation, task.token)
+}
+
+func (m *Manager) persistExtOnlyWithToken(ns, cleanKey, filePath string, meta diskMeta, expectedGen uint64, tok opToken) bool {
+	m.persistMu.RLock()
+	defer m.persistMu.RUnlock()
+
+	if expectedGen != m.generation {
+		return false
+	}
+
+	normNS := sanitizeNamespace(ns)
+	isSharedHostsPath := normNS != "gbf" || strings.HasPrefix(cleanKey, "hosts/")
+
+	shard := m.tokenShardByCanon(tok.canonKey)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+
+	if !isTokenValidLocked(shard, tok, m.generation) {
+		return false
+	}
+	fi, err := os.Stat(filePath)
+	if err != nil || fi.IsDir() || fi.Size() != meta.Size || fi.ModTime().UnixNano() != meta.MTimeNano {
+		return false
+	}
+	if isSharedHostsPath && !checkDiskFileOwnership(normNS, cleanKey, filePath) {
+		return false
+	}
+	return writeDiskExtFile(filePath, meta) == nil
+}
+
 func (m *Manager) persistWorker(wg *sync.WaitGroup) {
 	defer wg.Done()
 	for {
@@ -527,13 +568,13 @@ func (m *Manager) persistWorker(wg *sync.WaitGroup) {
 			for {
 				select {
 				case task := <-m.persistQueue:
-					m.saveToDiskWithNSAndToken(task.ns, task.cleanKey, task.filePath, task.headers, task.data, task.generation, task.token)
+					m.executePersistTask(task)
 				default:
 					return
 				}
 			}
 		case task := <-m.persistQueue:
-			m.saveToDiskWithNSAndToken(task.ns, task.cleanKey, task.filePath, task.headers, task.data, task.generation, task.token)
+			m.executePersistTask(task)
 		}
 	}
 }
@@ -1196,6 +1237,39 @@ func (m *Manager) loadDiskMetaFast(ns, cleanKey, filePath string) (*CacheItem, b
 		return nil, false
 	}
 
+	// Read-only fast path for standard gbf assets already indexed as verified + ceChecked:
+	// avoids contending on the 16-shard tokenShard mutexes while background writes are flushing.
+	normNS := sanitizeNamespace(ns)
+	isSharedHostsPath := normNS != "gbf" || strings.HasPrefix(cleanKey, "hosts/")
+	if !isSharedHostsPath {
+		fi, err := os.Stat(filePath)
+		if err != nil || fi.IsDir() || fi.Size() == 0 {
+			return nil, false
+		}
+		mtimeNano := fi.ModTime().UnixNano()
+		size := fi.Size()
+		ramKey := makeRAMKey(normNS, cleanKey)
+		if meta, ok := m.getDiskMeta(ramKey); ok && meta.hasMeta && meta.verified &&
+			(meta.contentEncoding != "" || meta.ceChecked) &&
+			meta.mtimeNano == mtimeNano && meta.size == size &&
+			(meta.namespace == "" || meta.namespace == normNS) {
+			ct := resolveContentType(meta.contentType, filePath)
+			etag := meta.etag
+			if etag == "" {
+				etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
+			}
+			return &CacheItem{
+				Key:             ramKey,
+				ContentType:     ct,
+				ContentEncoding: meta.contentEncoding,
+				ETag:            etag,
+				LastModified:    meta.lastModified,
+				Size:            size,
+				Data:            nil,
+			}, true
+		}
+	}
+
 	tok := m.acquireOpToken(ns, cleanKey)
 
 	fi, err := os.Stat(filePath)
@@ -1464,6 +1538,7 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 	}
 	contentEncoding = normalizedCE
 
+	var extTask *persistTask
 	m.persistMu.RLock()
 	shard := m.tokenShardByCanon(tok.canonKey)
 	shard.mu.Lock()
@@ -1493,21 +1568,45 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 			verified:        true,
 			ceChecked:       true,
 		})
-		_ = writeDiskExtFile(filePath, diskMeta{
-			Namespace:       normNS,
-			LastModified:    lastMod,
-			ETag:            etag,
-			AccessTime:      time.Now().Unix(),
-			ContentEncoding: contentEncoding,
-			ContentType:     contentType,
-			Version:         1,
-			Verified:        true,
-			Size:            size,
-			MTimeNano:       mtimeNano,
-		})
+		extTask = &persistTask{
+			ns:         normNS,
+			cleanKey:   cleanKey,
+			filePath:   filePath,
+			extOnly:    true,
+			generation: m.generation,
+			token:      tok,
+			extMeta: diskMeta{
+				Namespace:       normNS,
+				LastModified:    lastMod,
+				ETag:            etag,
+				AccessTime:      time.Now().Unix(),
+				ContentEncoding: contentEncoding,
+				ContentType:     contentType,
+				Version:         1,
+				Verified:        true,
+				Size:            size,
+				MTimeNano:       mtimeNano,
+			},
+		}
 	}
 	shard.mu.Unlock()
 	m.persistMu.RUnlock()
+
+	if extTask != nil {
+		if m.persistQueue != nil {
+			select {
+			case <-m.stopPersist:
+			default:
+				select {
+				case m.persistQueue <- extTask:
+				default:
+					m.persistDrops.Add(1)
+				}
+			}
+		} else {
+			_ = writeDiskExtFile(filePath, extTask.extMeta)
+		}
+	}
 
 	return &CacheItem{
 		Key:             ramKey,

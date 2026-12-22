@@ -2576,7 +2576,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 		// Conditional GET: 304 Not Modified check (0 字节缓存正文读取；仅访问必要的文件元数据/.ext)
 		if notModified {
 			s.stats.IncNotModifiedHit()
-			if !isRAMHit && s.prefetch != nil && item.Size > 0 && item.Size <= maxDiskWarmItemBytes {
+			if !isRAMHit && s.prefetch != nil && item.Size > 0 && item.Size <= maxForeground304WarmItemBytes {
 				s.prefetch.EnqueueForegroundDiskWarm(targetHost, req.URL.Path)
 			}
 			s.sendNotModifiedResponse(w, item, req.URL.Path, req.Close)

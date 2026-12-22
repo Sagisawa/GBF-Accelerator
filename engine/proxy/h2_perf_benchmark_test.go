@@ -15,6 +15,7 @@ import (
 
 	"gbf-proxy/cache"
 	"gbf-proxy/config"
+	"gbf-proxy/telemetry"
 )
 
 func TestSendNotModifiedResponse_ZeroAllocH1_AndContract(t *testing.T) {
@@ -190,6 +191,74 @@ func TestGranularTelemetry_EndToEndH2_AndP0WriteNoReplay(t *testing.T) {
 	}
 	if got := srv.stats.NotModifiedHistogramSnapshot().Samples; got != 1 {
 		t.Errorf("expected NotModifiedHistogram samples == 1, got %d", got)
+	}
+}
+
+func TestDiskWarm_DeduplicationAndForeground304SizeCap(t *testing.T) {
+	// 1. Direct deduplication check on diskWarmCh without worker race.
+	stats := telemetry.NewStats()
+	defer stats.Close()
+	pe := &PrefetchEngine{
+		srv:            &ProxyServer{stats: stats},
+		diskWarmCh:     make(chan prefetchItem, 8),
+		diskWarmQueued: make(map[string]struct{}, 8),
+		stopChan:       make(chan struct{}),
+	}
+	for i := 0; i < 5; i++ {
+		pe.EnqueueForegroundDiskWarm("prd-game-a-granbluefantasy.akamaized.net", "/assets/img/icon.png?v=1")
+	}
+	if got := len(pe.diskWarmCh); got != 1 {
+		t.Fatalf("expected duplicate foreground 304 warms to coalesce to 1 queued item, got %d", got)
+	}
+	if got := stats.DiskWarmQueueDrops.Load(); got != 0 {
+		t.Fatalf("expected 0 drops for deduplicated warm, got %d", got)
+	}
+	popped := <-pe.diskWarmCh
+	pe.clearDiskWarmQueued(popped.host, popped.path)
+	pe.EnqueueForegroundDiskWarm("prd-game-a-granbluefantasy.akamaized.net", "/assets/img/icon.png")
+	if got := len(pe.diskWarmCh); got != 1 {
+		t.Fatalf("expected re-enqueue to succeed after dequeue cleared dedup map, got len=%d", got)
+	}
+
+	// 2. End-to-end 304 size cap: > 64 KiB asset stays out of RAM SLRU on 304 to avoid scan pollution.
+	tempDir := t.TempDir()
+	cfgMgr := config.NewManager(filepath.Join(tempDir, "config.json"))
+	_ = cfgMgr.Update(func(c *config.Config) {
+		c.EnableRAMCache = true
+		c.EnablePrefetch = false
+	})
+	cacheMgr := cache.NewManager(tempDir, 16)
+	defer cacheMgr.Close()
+	stats2 := telemetry.NewStats()
+	defer stats2.Close()
+
+	srv := &ProxyServer{cfgMgr: cfgMgr, cacheMgr: cacheMgr, stats: stats2}
+	livePE := newPrefetchEngine(srv)
+	srv.prefetch = livePE
+	defer func() {
+		livePE.Stop()
+		livePE.WaitTimeout(2 * time.Second)
+	}()
+
+	const targetHost = "prd-game-a-granbluefantasy.akamaized.net"
+	const bigPath = "/assets/1795000000/img/big_sprite_304.png"
+	bigPNG := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), bytes.Repeat([]byte{0x33}, 96*1024)...)
+	if !cacheMgr.Save(bigPath, map[string]string{"content-type": "image/png", "etag": `"big-304"`}, bigPNG) {
+		t.Fatal("save bigPNG failed")
+	}
+	cacheMgr.ClearRAM()
+
+	req, _ := http.NewRequest(http.MethodGet, "https://"+targetHost+bigPath, nil)
+	req.RequestURI = bigPath
+	req.Header.Set("If-None-Match", `"big-304"`)
+	var out bytes.Buffer
+	srv.handleDecryptedRequest(&out, req, targetHost)
+	if !strings.HasPrefix(out.String(), "HTTP/1.1 304 Not Modified\r\n") {
+		t.Fatalf("expected 304 response, got:\n%s", out.String())
+	}
+	time.Sleep(80 * time.Millisecond)
+	if cacheMgr.IsInRAMWithNamespace("gbf", bigPath) {
+		t.Fatal("expected >64KiB asset hit by 304 NOT to pollute RAM SLRU Probation")
 	}
 }
 

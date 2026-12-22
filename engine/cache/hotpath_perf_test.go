@@ -416,3 +416,83 @@ func TestSingleFlightSharedHitsAndIndexedCacheCheck(t *testing.T) {
 		t.Fatal("expected HasIndexedCacheWithNamespace to return true for indexed disk item")
 	}
 }
+
+func TestLoadDiskMetaFast_SkipsTokenShardLockWhenVerifiedAndChecked(t *testing.T) {
+	base := t.TempDir()
+	mgr := NewManager(base, 16)
+	defer mgr.Close()
+
+	const urlPath = "/assets/1795000000/img/lockfree_304.png"
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89lockfree")
+	if !mgr.Save(urlPath, map[string]string{"content-type": "image/png", "etag": `"lf-1"`}, pngBytes) {
+		t.Fatal("Save failed")
+	}
+	mgr.ClearRAM()
+
+	// Hold the asset's tokenShard mutex to simulate a concurrent disk write/rename
+	// on another asset hashed to the same 1-of-16 token shard.
+	shard, _ := mgr.tokenShardFor("gbf", "assets/1795000000/img/lockfree_304.png")
+	shard.mu.Lock()
+	done := make(chan struct{})
+	var gotItem *CacheItem
+	var gotSrc string
+	go func() {
+		defer close(done)
+		gotItem, gotSrc = mgr.GetMetadataWithNamespace("gbf", urlPath)
+	}()
+
+	select {
+	case <-done:
+		shard.mu.Unlock()
+	case <-time.After(300 * time.Millisecond):
+		shard.mu.Unlock()
+		<-done
+		t.Fatal("warm verified+ceChecked loadDiskMetaFast blocked on tokenShard.mu")
+	}
+
+	if gotItem == nil || gotSrc != "DISK" || gotItem.ETag != `"lf-1"` {
+		t.Fatalf("unexpected metadata result: item=%+v src=%q", gotItem, gotSrc)
+	}
+}
+
+func TestVerifyAndGetMetadata_AsyncExtUpgradeDrainsOnClose(t *testing.T) {
+	base := t.TempDir()
+	mgr := NewManager(base, 16)
+
+	const cleanKey = "assets/1795000000/img/async_ext_verify.png"
+	p, ok := mgr.ResolvePathWithNamespace("gbf", cleanKey)
+	if !ok {
+		t.Fatal("resolve path failed")
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), bytes.Repeat([]byte{0x22}, 128)...)
+	if err := os.WriteFile(p, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	item, src := mgr.VerifyAndGetMetadataWithNamespace("gbf", "/"+cleanKey)
+	if item == nil || src != "DISK" || item.Data != nil {
+		t.Fatalf("unexpected verify metadata hit: item=%+v src=%q", item, src)
+	}
+	metaEntry, hasMeta := mgr.getDiskMeta(makeRAMKey("gbf", cleanKey))
+	if !hasMeta || !metaEntry.verified || !metaEntry.ceChecked {
+		t.Fatalf("expected immediate in-memory verified+ceChecked entry, got hasMeta=%v entry=%+v", hasMeta, metaEntry)
+	}
+
+	// Close drains persistQueue so the async .ext upgrade must be persisted on disk.
+	mgr.Close()
+	extBytes, err := os.ReadFile(p + ".ext")
+	if err != nil {
+		t.Fatalf("expected async .ext file to exist after Close(), err=%v", err)
+	}
+	parsed, ok := parseExtFile(extBytes)
+	if !ok || !parsed.Verified || parsed.Size != fi.Size() || parsed.MTimeNano != fi.ModTime().UnixNano() {
+		t.Fatalf("unexpected persisted .ext metadata: ok=%v parsed=%+v", ok, parsed)
+	}
+}
