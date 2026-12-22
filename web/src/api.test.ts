@@ -15,6 +15,7 @@ import {
   openCacheFolder,
   ApiError,
   resolveCacheDirErrorKey,
+  fetchTelemetryDetail,
 } from './api'
 import { HealthResponse, RepairResponse } from './types'
 
@@ -469,5 +470,49 @@ describe('cache directory ApiError & error key mapping', () => {
       expect(err).toBeInstanceOf(ApiError)
       expect(err.code).toBe('CACHE_DIR_OPEN_FAILED')
     }
+  })
+})
+
+describe('fetchTelemetryDetail API', () => {
+  const originalFetch = globalThis.fetch
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  it('fetches /api/telemetry/detail with no-store cache policy and returns detail object', async () => {
+    const mockDetail = {
+      enabled: true,
+      paths: {
+        api: { p50_ms: 129.75, p95_ms: 369.56, p99_ms: 558.97, avg_ms: 161.98, min_ms: 80.96, max_ms: 588.74, samples: 256 },
+      },
+    }
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, detail: mockDetail }),
+    }) as any
+
+    const res = await fetchTelemetryDetail()
+    expect(res.enabled).toBe(true)
+    expect(res.paths.api.p50_ms).toBe(129.75)
+    expect(globalThis.fetch).toHaveBeenCalledWith('/api/telemetry/detail', { cache: 'no-store' })
+  })
+
+  it('throws on non-200 status or missing detail payload', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+    }) as any
+    await expect(fetchTelemetryDetail()).rejects.toThrow('HTTP 403')
+
+    globalThis.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true }),
+    }) as any
+    await expect(fetchTelemetryDetail()).rejects.toThrow('Invalid telemetry detail response')
   })
 })

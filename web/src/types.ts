@@ -50,6 +50,71 @@ export interface RuntimeStatus {
 }
 
 
+export interface LatencyPercentiles {
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  avg_ms: number;
+  min_ms: number;
+  max_ms: number;
+  samples: number;
+}
+
+export interface LatencyHistogramSnapshot {
+  samples: number;
+  avg_ms: number;
+  max_ms: number;
+  est_p50_ms: number;
+  est_p95_ms: number;
+  est_p99_ms: number;
+  buckets: Record<string, number>;
+}
+
+export interface TelemetryDetail {
+  enabled: boolean;
+  paths: {
+    api: LatencyPercentiles;
+    asset_miss_ttfb: LatencyPercentiles;
+    ram_hit: LatencyHistogramSnapshot;
+    disk_hit: LatencyHistogramSnapshot;
+    not_modified_304: LatencyHistogramSnapshot;
+  };
+  upstream_stages: {
+    dns: LatencyPercentiles;
+    connect: LatencyPercentiles;
+    tls: LatencyPercentiles;
+    ttfb: LatencyPercentiles;
+  };
+  cache_breakdown: {
+    ram_boost_hits: number;
+    ram_slru_hits: number;
+    disk_hits: number;
+    not_modified_hits: number;
+    cache_misses: number;
+    singleflight_shared: number;
+    disk_warm_successes: number;
+    prefetch_requests: number;
+    prefetch_successes: number;
+    prefetch_reused: number;
+  };
+  queues: {
+    persist_drops: number;
+    prefetch_drops: number;
+    discovery_drops: number;
+    disk_warm_drops: number;
+    log_drops: number;
+    prefetch_queue_len: number;
+  };
+  runtime: {
+    goroutines: number;
+    heap_alloc_mb: number;
+    heap_inuse_mb: number;
+    sys_mb: number;
+    num_gc: number;
+    gc_pause_last_ms: number;
+  };
+}
+
 export interface TelemetrySummary {
   enabled: boolean;
   total_requests: number;
@@ -57,15 +122,7 @@ export interface TelemetrySummary {
   new_connections: number;
   reuse_rate_percent: number;
   retry_count: number;
-  percentiles: {
-    p50_ms: number;
-    p95_ms: number;
-    p99_ms: number;
-    avg_ms: number;
-    min_ms: number;
-    max_ms: number;
-    samples: number;
-  };
+  percentiles: LatencyPercentiles;
   protocols: Record<string, number>;
   exceptions: Record<string, number>;
 }

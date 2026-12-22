@@ -1,6 +1,7 @@
 import {
   RuntimeStatus,
   TelemetrySummary,
+  TelemetryDetail,
   CacheStats,
   PrefetchStatus,
   LogItem,
@@ -338,6 +339,16 @@ export async function fetchTelemetry(): Promise<TelemetrySummary> {
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const data = await res.json()
   return data.telemetry
+}
+
+export async function fetchTelemetryDetail(): Promise<TelemetryDetail> {
+  const res = await fetch(`${BASE}/api/telemetry/detail`, { cache: 'no-store' })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const data = await res.json()
+  if (!data || !data.detail) {
+    throw new Error('Invalid telemetry detail response')
+  }
+  return data.detail
 }
 
 export async function fetchLogs(): Promise<LogItem[]> {

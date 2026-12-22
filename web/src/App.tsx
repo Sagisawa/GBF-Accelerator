@@ -1446,6 +1446,7 @@ export const App: React.FC = () => {
                   activeApiCount={activeApiCount}
                   isPrefetch={isPrefetch}
                   prefetchReusedCount={prefetchReusedCount}
+                  onToast={showToast}
                 />
               </>
             ) : showAndroidPatch ? (
