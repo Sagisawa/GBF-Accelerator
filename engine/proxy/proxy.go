@@ -632,47 +632,55 @@ func (s *ProxyServer) attachUpstreamStageTrace(trace *httptrace.ClientTrace) {
 	if trace == nil || s.stats == nil {
 		return
 	}
+	baseTime := time.Now()
+	monoOffset := func() int64 {
+		d := time.Since(baseTime)
+		if d < 0 {
+			d = 0
+		}
+		return int64(d) + 1
+	}
 	var dnsStart, connStart, tlsStart, wroteReqAt atomic.Int64
 	var ttfbRecorded atomic.Bool
 
 	trace.DNSStart = func(_ httptrace.DNSStartInfo) {
-		dnsStart.Store(time.Now().UnixNano())
+		dnsStart.Store(monoOffset())
 	}
 	trace.DNSDone = func(info httptrace.DNSDoneInfo) {
 		if info.Err == nil {
 			if start := dnsStart.Swap(0); start > 0 {
-				s.stats.RecordUpstreamDNS(time.Duration(time.Now().UnixNano() - start))
+				s.stats.RecordUpstreamDNS(time.Duration(monoOffset() - start))
 			}
 		}
 	}
 	trace.ConnectStart = func(_, _ string) {
-		connStart.Store(time.Now().UnixNano())
+		connStart.Store(monoOffset())
 	}
 	trace.ConnectDone = func(_, _ string, err error) {
 		if err == nil {
 			if start := connStart.Swap(0); start > 0 {
-				s.stats.RecordUpstreamConnect(time.Duration(time.Now().UnixNano() - start))
+				s.stats.RecordUpstreamConnect(time.Duration(monoOffset() - start))
 			}
 		}
 	}
 	trace.TLSHandshakeStart = func() {
-		tlsStart.Store(time.Now().UnixNano())
+		tlsStart.Store(monoOffset())
 	}
 	trace.TLSHandshakeDone = func(_ tls.ConnectionState, err error) {
 		if err == nil {
 			if start := tlsStart.Swap(0); start > 0 {
-				s.stats.RecordUpstreamTLS(time.Duration(time.Now().UnixNano() - start))
+				s.stats.RecordUpstreamTLS(time.Duration(monoOffset() - start))
 			}
 		}
 	}
 	trace.WroteRequest = func(info httptrace.WroteRequestInfo) {
 		if info.Err == nil {
-			wroteReqAt.Store(time.Now().UnixNano())
+			wroteReqAt.Store(monoOffset())
 		}
 	}
 	trace.GotFirstResponseByte = func() {
 		if start := wroteReqAt.Load(); start > 0 && ttfbRecorded.CompareAndSwap(false, true) {
-			s.stats.RecordUpstreamTTFB(time.Duration(time.Now().UnixNano() - start))
+			s.stats.RecordUpstreamTTFB(time.Duration(monoOffset() - start))
 		}
 	}
 }

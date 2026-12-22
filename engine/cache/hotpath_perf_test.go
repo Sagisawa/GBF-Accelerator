@@ -200,6 +200,65 @@ func TestMetaIndex_CECheckedFlagBackwardForwardCompat(t *testing.T) {
 	if probes := m3.ceBodyProbes.Load(); probes != 1 {
 		t.Fatalf("expected exactly 1 body probe for legacy V2 entry without bit 3, got %d", probes)
 	}
+
+	// Synthesize an older V2 snapshot WITHOUT bit 3 for an uncompressed PNG:
+	// first hit probes once and marks metaIndexDirty so Close() persists bit 3,
+	// meaning the next Manager instance needs 0 body probes.
+	plainPath := filepath.Join(base, "assets", "1795000000", "img", "oldv2_plain.png")
+	if err := os.MkdirAll(filepath.Dir(plainPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plainPath, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fiPlain, err := os.Stat(plainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bufPlain bytes.Buffer
+	bufPlain.Write(metaIndexMagic[:])
+	binary.LittleEndian.PutUint32(hdr[0:4], MetaIndexVersion2)
+	binary.LittleEndian.PutUint32(hdr[4:8], FlagMetaIndexComplete)
+	binary.LittleEndian.PutUint32(hdr[8:12], 1)
+	bufPlain.Write(hdr[:])
+	writeStringLP(&bufPlain, "assets/1795000000/img/oldv2_plain.png")
+	writeStringLP(&bufPlain, "gbf")
+	binary.LittleEndian.PutUint64(nums[0:8], uint64(fiPlain.ModTime().UnixNano()))
+	binary.LittleEndian.PutUint64(nums[8:16], uint64(fiPlain.Size()))
+	binary.LittleEndian.PutUint64(nums[16:24], uint64(fiPlain.ModTime().Unix()))
+	bufPlain.Write(nums[:])
+	writeStringLP(&bufPlain, "image/png")
+	writeStringLP(&bufPlain, "")
+	writeStringLP(&bufPlain, `"oldv2-plain-etag"`)
+	writeStringLP(&bufPlain, "")
+	_ = bufPlain.WriteByte(1 | 2 | 4) // NO bit 3
+	binary.LittleEndian.PutUint32(crcBuf[:], crc32.ChecksumIEEE(bufPlain.Bytes()))
+	bufPlain.Write(crcBuf[:])
+	if err := os.WriteFile(indexPath, bufPlain.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m4 := NewManager(base, 16)
+	m4.waitMetaIndexLoad(0)
+	m4.ceBodyProbes.Store(0)
+	if item, src := m4.GetMetadataWithNamespace("gbf", "/assets/1795000000/img/oldv2_plain.png"); item == nil || src != "DISK" || item.ContentEncoding != "" {
+		t.Fatalf("m4 expected DISK hit with empty ce, got item=%+v src=%q", item, src)
+	}
+	if probes := m4.ceBodyProbes.Load(); probes != 1 {
+		t.Fatalf("m4 expected 1 probe for legacy uncompressed V2 entry, got %d", probes)
+	}
+	m4.Close() // must persist upgraded ceChecked bit to meta.idx
+
+	m5 := NewManager(base, 16)
+	defer m5.Close()
+	m5.waitMetaIndexLoad(0)
+	m5.ceBodyProbes.Store(0)
+	if item, src := m5.GetMetadataWithNamespace("gbf", "/assets/1795000000/img/oldv2_plain.png"); item == nil || src != "DISK" || item.ETag != `"oldv2-plain-etag"` {
+		t.Fatalf("m5 expected DISK hit from persisted ceChecked index, got item=%+v src=%q", item, src)
+	}
+	if probes := m5.ceBodyProbes.Load(); probes != 0 {
+		t.Fatalf("m5 expected 0 body probes after m4 persisted ceChecked bit on close, got %d", probes)
+	}
 }
 
 func TestCommitDiskTempFile_EncodingConsistency(t *testing.T) {
@@ -266,6 +325,9 @@ func TestCommitDiskTempFile_EncodingConsistency(t *testing.T) {
 	gotBytes, err := os.ReadFile(finalPath)
 	if err != nil || !bytes.Equal(gotBytes, existingBytes) {
 		t.Fatalf("expected existing valid file to remain intact after rejected commit, got len=%d err=%v", len(gotBytes), err)
+	}
+	if _, metaExists := mgr.getDiskMeta(makeRAMKey("gbf", "assets/1795000000/js/protected.js")); !metaExists {
+		t.Fatal("expected pre-existing valid diskMeta entry to remain intact after rejected temp commit")
 	}
 }
 

@@ -2710,6 +2710,11 @@ func round2(v float64) float64 {
 }
 
 func (c *ControlServer) getTelemetryDetail() map[string]interface{} {
+	if c.stats == nil {
+		return map[string]interface{}{
+			"enabled": false,
+		}
+	}
 	var persistDrops int64
 	var singleFlightShared int64
 	if c.cacheMgr != nil {

@@ -351,7 +351,7 @@ func (m *Manager) markDiskMetaCEChecked(key string, mtimeNano, size int64, ce st
 		cur.ceChecked = true
 		shard.items[key] = cur
 		shard.mu.Unlock()
-		if changed && ce != "" {
+		if changed {
 			m.metaIndexDirty.Store(true)
 		}
 		return
@@ -1445,6 +1445,10 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 
 	if etag == "" {
 		etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
+	}
+	if nHead == 0 {
+		m.deleteDiskMeta(ramKey)
+		return nil, fmt.Errorf("failed to read cache header: %s", filePath)
 	}
 	normalizedCE, ceOK := NormalizeContentEncoding(head[:nHead], contentEncoding)
 	if !ceOK {
@@ -2761,14 +2765,20 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 	rawCE := getHeader(headers, "content-encoding")
 	var head [32]byte
 	var nHead int
-	if f, err := os.Open(tmpFilePath); err == nil {
-		nHead, _ = io.ReadFull(f, head[:])
-		_ = f.Close()
+	f, openErr := os.Open(tmpFilePath)
+	if openErr != nil {
+		_ = os.Remove(tmpFilePath)
+		return nil, false
+	}
+	nHead, readErr := io.ReadFull(f, head[:])
+	_ = f.Close()
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		_ = os.Remove(tmpFilePath)
+		return nil, false
 	}
 	ce, ceOK := NormalizeContentEncoding(head[:nHead], rawCE)
 	if !ceOK {
 		_ = os.Remove(tmpFilePath)
-		m.deleteDiskMeta(ramKey)
 		return nil, false
 	}
 

@@ -120,7 +120,6 @@ var histBucketLabels = [8]string{"<=0.1ms", "<=0.5ms", "<=1ms", "<=2ms", "<=5ms"
 // mutex would introduce contention.
 type LatencyHistogram struct {
 	buckets     [8]atomic.Int64
-	count       atomic.Int64
 	totalMicros atomic.Int64
 	maxMicros   atomic.Int64
 }
@@ -148,8 +147,6 @@ func (h *LatencyHistogram) Observe(d time.Duration) {
 			break
 		}
 	}
-	h.buckets[idx].Add(1)
-	h.count.Add(1)
 	h.totalMicros.Add(us)
 	for {
 		cur := h.maxMicros.Load()
@@ -160,6 +157,7 @@ func (h *LatencyHistogram) Observe(d time.Duration) {
 			break
 		}
 	}
+	h.buckets[idx].Add(1)
 }
 
 func (h *LatencyHistogram) Snapshot() HistogramSnapshot {
@@ -178,6 +176,9 @@ func (h *LatencyHistogram) Snapshot() HistogramSnapshot {
 	}
 	maxMs := float64(h.maxMicros.Load()) / 1000.0
 	avgMs := float64(h.totalMicros.Load()) / float64(total) / 1000.0
+	if maxMs > 0 && avgMs > maxMs {
+		avgMs = maxMs
+	}
 	pickBucket := func(q float64) float64 {
 		target := int64(float64(total-1)*q) + 1
 		var acc int64
