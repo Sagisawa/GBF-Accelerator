@@ -10,8 +10,8 @@ android {
         applicationId = "com.sagisawa.gbfaccelerator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.6.1"
+        versionCode = 10
+        versionName = "2.6.2"
     }
 
     buildTypes {

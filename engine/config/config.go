@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const AppVersion = "2.6.1"
+const AppVersion = "2.6.2"
 
 type Config struct {
 	ListenHost                          string  `json:"listen_host"`
