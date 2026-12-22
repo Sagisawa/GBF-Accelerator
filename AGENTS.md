@@ -246,14 +246,31 @@
   - ❌ 错误: `feat(control): 加强事务回滚并限制提交锁作用域`
 
 ### 2. GitHub Release 必须统一中文模板 (Chinese Release Presentation)
-- **Release 标题**: 严格固定为 `vx.x.x - “主要功能/修复”` 中文格式 (例: `v2.0.0 - Go原生重构、双平面拓扑与Web控制台`)。
-- **Release 说明**: 保存在 `docs/releases/vX.Y.Z.md`, 使用客观严谨中文 Markdown。
-- **发布包命名**: Windows 为 `GBF_Accelerator_vX.Y.Z_GUI.zip`; macOS 为 `GBF_Accelerator_vX.Y.Z_macOS_universal2.zip` (须与 `updater.go` 资产匹配一致)。
+- **Release 标题**: 严格固定为 `vX.Y.Z - 主要功能/修复` 中文格式，**严禁带外层引号或书名号** (例: `v2.6.1 - 热路径加速与缓存压缩编码全路径一致性修复`)；GitHub Actions 自动从 `docs/releases/vX.Y.Z.md` 的单句 `> 版本定位：<内容>` 行提取并拼接（亦可由 `<!-- release-title: vX.Y.Z - ... -->` 显式覆盖）。
+- **Release 说明**: 保存在 `docs/releases/vX.Y.Z.md`，必须基于 `git log <上一版本Tag>..HEAD --oneline` 差量审计撰写，使用客观严谨中文 Markdown，**全文禁滥用 `**` 加粗符号**，末尾标配 `稳定性与透明性`、`测试矩阵`、`验证边界` 三章；校验和表格使用 `{{WIN_SIZE}}`/`{{WIN_SHA256}}`、`{{MAC_SIZE}}`/`{{MAC_SHA256}}`、`{{APK_SIZE}}`/`{{APK_SHA256}}` 占位符，由 CI 自动计算并回填（兼容 `updater.go` SHA-256 解析）。
+- **README 极简防臃肿**: `README.md` 仅更新顶部下载栏版本号标记，**严禁向 `README.md` 追加“发布要点”章节**；详细版本变更统一由 `CHANGELOG.md` 与 `docs/releases/vX.Y.Z.md` 承载。
+- **发布资产严格白名单 (主仓库仅限 3 个最终产物)**:
+  1. `GBF_Accelerator_vX.Y.Z_GUI.zip` (与 `updater.go` 资产匹配规则一致)
+  2. `GBF_Accelerator_vX.Y.Z_macOS_universal2.zip` (与 `updater.go` 资产匹配规则一致)
+  3. `GBF_Accelerator_vX.Y.Z_Xposed_arm64.apk`
+  - 严禁向主仓库 Release 上传 `libgbfcore.so`、`gbf-acc-patcher.exe`、`lspatch.jar`、`jre-*.zip` 等中间文件或伴生工具链。
 
-### 3. 版本发布检查清单 (Release Checklist)
-发布前逐项核对以下 5 项, 严禁将 Release 标题混淆复制给 Commit:
-1. `engine/config/config.go` 中的 `AppVersion = "X.Y.Z"` (唯一权威版本号来源);
-2. 构建脚本产出的 zip 命名符合 Windows/macOS 规范, 并与 `updater.go` 资产匹配规则一致;
-3. `CHANGELOG.md` 与 `README.md` 包含对应版本的更新说明;
-4. **Git Commit 信息必须为 100% 纯英文**;
-5. **GitHub Release 标题必须为中文 `vX.Y.Z - 主要功能/修复`**。
+### 3. GitHub Actions 自动化发布流程 (Standard Release Pipeline)
+常规发版统一通过 `.github/workflows/release.yml` 在云端完成多平台构建与草稿发布，**无需本地手动打三端包，亦严禁未经用户预审直接创建公开 Release**：
+
+1. **4 处版本号强对齐**（CI 首阶段由 `.github/scripts/validate_release.py` 强制校验）：
+   - `engine/config/config.go`：`const AppVersion = "X.Y.Z"`（唯一权威版本号源）；
+   - `web/package.json`：`"version": "X.Y.Z"`；
+   - `android/xposed/build.gradle.kts`：`versionName = "X.Y.Z"` 并递增 `versionCode`；
+   - `android/xposed/src/main/java/com/sagisawa/gbfaccelerator/core/EmbeddedCoreManager.kt`：`MODULE_VERSION = "X.Y.Z"` 且 `MODULE_VERSION_CODE == versionCode`。
+   - 注：`engine/patcher/components.go` 中的 `CanonicalModuleSHA256`、`CanonicalModuleSize` 与 `AssetsTag` 由 CI 编译桌面端时通过 `-ldflags -X` 自动注入，无需本地先编 APK 再手改源码。
+2. **文档同步与本地前置校验**：
+   - 基于差量 commit 编写 `docs/releases/vX.Y.Z.md`（保留校验和占位符），并更新 `CHANGELOG.md` 与 `README.md` 顶部版本号；
+   - 运行 `python .github/scripts/validate_release.py --tag vX.Y.Z`、Go 测试 (`cd engine && go test -count=1 ./... && go vet ./...`) 与前端测试 (`cd web && npm test`)；
+   - 向用户呈送拟定的 Release 标题与正文预审，**未获用户明确确认前严禁推送发布 Tag**。
+3. **纯英文提交并推送 Tag 触发云端构建**：
+   - 使用 100% 纯英文提交（`release: vX.Y.Z - <short English summary>`）推送至 `main`；
+   - 创建并推送附注标签：`git tag -a vX.Y.Z -m "Release vX.Y.Z"` 与 `git push origin vX.Y.Z`（若需无副作用演练，可在 Actions 手动触发 `workflow_dispatch` 并勾选 `dry_run=true`）；
+   - Actions 自动完成全平台单测/竞态检测、使用仓库 Secret `ANDROID_KEYSTORE_BASE64` 固定签名构建 Android APK、并行构建 Windows GUI 与 macOS Universal 2（含 `-ldflags -X` 注入验证及 `lipo`/`codesign` 校验）、通过 `ASSETS_REPO_TOKEN` 同步 `xposed-release.apk` 至 `Sagisawa/GBF-Accelerator-Assets`、填充精确校验和并在主仓库创建 **Draft Release**。
+4. **Draft Release 人工终审上线**：
+   - 用户在 GitHub Draft Release 页面核对无引号标题、校验和表格与 3 个标准资产无误后，手动点击 **Publish release** 正式发布。
