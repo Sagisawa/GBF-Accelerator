@@ -133,6 +133,29 @@ func TestPrivateKeyPermissions_BuildProtectedSDDLDeduplicates(t *testing.T) {
 	}
 }
 
+func TestPrivateKeyPermissions_ReparseTagClassification(t *testing.T) {
+	// Name-surrogate tags (links/redirections) must be rejected.
+	for _, tag := range []uint32{
+		0xA0000003, // IO_REPARSE_TAG_MOUNT_POINT (directory junction)
+		0xA000000C, // IO_REPARSE_TAG_SYMLINK
+	} {
+		if !isNameSurrogateReparseTag(tag) {
+			t.Fatalf("expected reparse tag 0x%08x to be rejected as name surrogate", tag)
+		}
+	}
+	// Non-surrogate filter tags (OneDrive Files On-Demand, CompactOS WOF, Dedup) must be allowed.
+	for _, tag := range []uint32{
+		0x9000001A, // IO_REPARSE_TAG_CLOUD
+		0x9000301A, // IO_REPARSE_TAG_CLOUD_3
+		0x80000017, // IO_REPARSE_TAG_WOF (CompactOS)
+		0x80000013, // IO_REPARSE_TAG_DEDUP
+	} {
+		if isNameSurrogateReparseTag(tag) {
+			t.Fatalf("expected non-surrogate filter tag 0x%08x to be allowed", tag)
+		}
+	}
+}
+
 func TestPrivateKeyPermissions_UnsupportedACLErrorClassification(t *testing.T) {
 	if !isUnsupportedACLError(errWinNotSupported) {
 		t.Fatal("ERROR_NOT_SUPPORTED should be classified as unsupported ACL filesystem")

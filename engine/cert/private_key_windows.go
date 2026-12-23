@@ -19,6 +19,7 @@ const (
 	daclSecurityInformation          = 0x00000004
 	protectedDACLSecurityInformation = 0x80000000
 	filePersistentACLs               = 0x00000008
+	reparseTagNameSurrogateMask      = 0x20000000
 
 	errWinInvalidFunction syscall.Errno = 1
 	errWinNotSupported    syscall.Errno = 50
@@ -103,6 +104,14 @@ func buildProtectedSDDL(userSID string, inheritable bool) string {
 	return b.String()
 }
 
+// isNameSurrogateReparseTag implements Microsoft's IsReparseTagNameSurrogate macro.
+// It matches path-redirecting links (symlinks 0xA000000C, directory junctions / mount
+// points 0xA0000003, etc.) while allowing non-redirecting filter tags such as OneDrive
+// Cloud Files (0x9000xxxx) and CompactOS WOF compression (0x80000017).
+func isNameSurrogateReparseTag(tag uint32) bool {
+	return (tag & reparseTagNameSurrogateMask) != 0
+}
+
 func rejectReparsePoint(path, label string) error {
 	pathPtr, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
@@ -112,8 +121,29 @@ func rejectReparsePoint(path, label string) error {
 	if err != nil {
 		return fmt.Errorf("stat %s attributes: %w", label, err)
 	}
-	if attrs&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("%s must not be a reparse point", label)
+	if attrs&syscall.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+		return nil
+	}
+
+	// Query the exact reparse tag so OneDrive Files On-Demand and CompactOS
+	// filter tags are not misclassified as symlinks or directory junctions.
+	queryPath := strings.TrimRight(path, `\/`)
+	if queryPath == "" {
+		queryPath = path
+	}
+	queryPtr, err := syscall.UTF16PtrFromString(queryPath)
+	if err != nil {
+		return fmt.Errorf("encode %s path for reparse tag query: %w", label, err)
+	}
+	var fd syscall.Win32finddata
+	h, err := syscall.FindFirstFile(queryPtr, &fd)
+	if err != nil {
+		return fmt.Errorf("query %s reparse tag: %w", label, err)
+	}
+	_ = syscall.FindClose(h)
+
+	if isNameSurrogateReparseTag(fd.Reserved0) {
+		return fmt.Errorf("%s must not be a reparse point (tag 0x%08x)", label, fd.Reserved0)
 	}
 	return nil
 }
@@ -170,21 +200,22 @@ func readObjectDACLSDDL(pathPtr *uint16) (string, error) {
 	defer syscall.LocalFree(syscall.Handle(sd))
 
 	var sddlPtr *uint16
+	var sddlLen uint32
 	r2, _, callErr := procConvertSDToStringSDW.Call(
 		sd,
 		sddlRevision1,
 		daclSecurityInformation,
 		uintptr(unsafe.Pointer(&sddlPtr)),
-		0,
+		uintptr(unsafe.Pointer(&sddlLen)),
 	)
 	if r2 == 0 {
 		return "", callErr
 	}
-	if sddlPtr == nil {
+	if sddlPtr == nil || sddlLen == 0 {
 		return "", nil
 	}
 	defer syscall.LocalFree(syscall.Handle(unsafe.Pointer(sddlPtr)))
-	return syscall.UTF16ToString((*[1 << 16]uint16)(unsafe.Pointer(sddlPtr))[:]), nil
+	return syscall.UTF16ToString(unsafe.Slice(sddlPtr, int(sddlLen))), nil
 }
 
 func sddlMatchesProtectedDACL(currentSDDL, targetSDDL string) bool {
