@@ -3,9 +3,12 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -61,9 +64,26 @@ func TestSendNotModifiedResponse_ZeroAllocH1_AndContract(t *testing.T) {
 		t.Fatalf("Cache-Control = %q, expected immutable", got)
 	}
 
-	// Warm 1-second HTTP date cache before counting allocations.
-	_ = fastHTTPDateString()
 	if !raceDetectorEnabled {
+		// testing.AllocsPerRun counts process-global runtime.MemStats.Mallocs.
+		// Measure in an isolated subprocess of the test binary so background
+		// goroutines from earlier network tests cannot cause false positives.
+		if os.Getenv("GBF_ALLOC_ISOLATED") != "1" {
+			exe, err := os.Executable()
+			if err != nil {
+				exe = os.Args[0]
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSendNotModifiedResponse_ZeroAllocH1_AndContract$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "GBF_ALLOC_ISOLATED=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("isolated zero-alloc check failed: %v\n%s", err, out)
+			}
+			return
+		}
+		// Warm 1-second HTTP date cache before counting allocations.
+		_ = fastHTTPDateString()
 		allocs := testing.AllocsPerRun(100, func() {
 			srv.sendNotModifiedResponse(io.Discard, item, assetPath, false)
 		})

@@ -39,6 +39,7 @@ func setupH2TestProxy(t testing.TB, handler http.Handler) (*ProxyServer, *cert.M
 	cacheMgr := cache.NewManager(tempDir, 32)
 	t.Cleanup(func() { cacheMgr.Close() })
 	stats := telemetry.NewStats()
+	t.Cleanup(stats.Close)
 
 	srv := NewProxyServer(cfgMgr, certMgr, cacheMgr, stats)
 
@@ -61,6 +62,7 @@ func setupH2TestProxy(t testing.TB, handler http.Handler) (*ProxyServer, *cert.M
 			return http.ErrUseLastResponse
 		},
 	}
+	t.Cleanup(upClient.CloseIdleConnections)
 	srv.apiClient.Store(upClient)
 	srv.assetClient.Store(upClient)
 
