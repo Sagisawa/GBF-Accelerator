@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -123,6 +124,16 @@ func (h *h2ResponseWriter) Write(p []byte) (int, error) {
 func (h *h2ResponseWriter) Flush() {
 	if h.flusher != nil {
 		h.flusher.Flush()
+	}
+}
+
+// abortH2StreamIfNeeded resets the current downstream HTTP/2 stream after
+// response headers have already been committed so a truncated upstream body
+// never completes cleanly with END_STREAM. HTTP/1.1 callers close the
+// connection by returning keepAlive=false.
+func abortH2StreamIfNeeded(w io.Writer) {
+	if _, ok := w.(*h2ResponseWriter); ok {
+		panic(http.ErrAbortHandler)
 	}
 }
 

@@ -3078,18 +3078,18 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 			}
 		}
 
-		tFinish := time.Now()
-		if err := sc.Finish(); err != nil {
-			clientWriteFailed = true
-		}
-		dClient += time.Since(tFinish)
-
 		if resp.ContentLength >= 0 && totalRead != resp.ContentLength {
 			mismatchErr := fmt.Errorf("content length mismatch")
 			finishUpstream(mismatchErr, initialElapsed+dUpstream)
 			s.stats.Log("WARN", fmt.Sprintf("[FETCH-ERROR] %s: length mismatch: read %d, want %d", cleanPath, totalRead, resp.ContentLength))
 			return nil, mismatchErr
 		}
+
+		tFinish := time.Now()
+		if err := sc.Finish(); err != nil {
+			clientWriteFailed = true
+		}
+		dClient += time.Since(tFinish)
 		finishUpstream(nil, initialElapsed+dUpstream)
 
 		if cacheDisabled {
@@ -3155,6 +3155,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 
 	if leaderStreamed {
 		if err != nil && !errors.Is(err, errStreamCacheSinkDisabled) && !errors.Is(err, errInvalidPostStreamCache) {
+			abortH2StreamIfNeeded(w)
 			return false
 		}
 		if clientWriteFailed {
@@ -3624,6 +3625,11 @@ func (s *ProxyServer) serveStaticAssetFollowerFallback(w io.Writer, req *http.Re
 		return false
 	}
 	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+		if resp.ContentLength >= 0 && int64(n) != resp.ContentLength {
+			finishUpstream(io.ErrUnexpectedEOF, initialElapsed)
+			abortH2StreamIfNeeded(w)
+			return false
+		}
 		finishUpstream(nil, initialElapsed)
 		if err := sc.Finish(); err != nil {
 			return false
@@ -3635,6 +3641,7 @@ func (s *ProxyServer) serveStaticAssetFollowerFallback(w io.Writer, req *http.Re
 	defer streamBufferPool.Put(bufPtr)
 	copyBuf := *bufPtr
 	var dUpstream time.Duration
+	totalRead := int64(n)
 	for {
 		tracker.resume(s, route, trial, initialElapsed+dUpstream)
 		tRead := time.Now()
@@ -3642,6 +3649,7 @@ func (s *ProxyServer) serveStaticAssetFollowerFallback(w io.Writer, req *http.Re
 		dUpstream += time.Since(tRead)
 		tracker.pause()
 		if nr > 0 {
+			totalRead += int64(nr)
 			if err := sc.WriteChunk(copyBuf[:nr]); err != nil {
 				finishUpstream(nil, initialElapsed+dUpstream)
 				return false
@@ -3652,8 +3660,14 @@ func (s *ProxyServer) serveStaticAssetFollowerFallback(w io.Writer, req *http.Re
 				break
 			}
 			finishUpstream(rErr, initialElapsed+dUpstream)
+			abortH2StreamIfNeeded(w)
 			return false
 		}
+	}
+	if resp.ContentLength >= 0 && totalRead != resp.ContentLength {
+		finishUpstream(io.ErrUnexpectedEOF, initialElapsed+dUpstream)
+		abortH2StreamIfNeeded(w)
+		return false
 	}
 	finishUpstream(nil, initialElapsed+dUpstream)
 	if err := sc.Finish(); err != nil {
@@ -3986,6 +4000,7 @@ func (s *ProxyServer) handleStaticRangeFromUpstream(w io.Writer, req *http.Reque
 			defer streamBufferPool.Put(bufPtr)
 			copyBuf := *bufPtr
 			var dUpstream time.Duration
+			totalRead := int64(len(data))
 			for {
 				tracker.resume(s, route, trial, totalElapsed+dUpstream)
 				tRead := time.Now()
@@ -3993,6 +4008,7 @@ func (s *ProxyServer) handleStaticRangeFromUpstream(w io.Writer, req *http.Reque
 				dUpstream += time.Since(tRead)
 				tracker.pause()
 				if nr > 0 {
+					totalRead += int64(nr)
 					if _, wErr := w.Write(copyBuf[:nr]); wErr != nil {
 						finishUpstream(statusErr, totalElapsed+dUpstream)
 						return false
@@ -4003,8 +4019,14 @@ func (s *ProxyServer) handleStaticRangeFromUpstream(w io.Writer, req *http.Reque
 						break
 					}
 					finishUpstream(rErr, totalElapsed+dUpstream)
+					abortH2StreamIfNeeded(w)
 					return false
 				}
+			}
+			if resp.ContentLength >= 0 && totalRead != resp.ContentLength {
+				finishUpstream(io.ErrUnexpectedEOF, totalElapsed+dUpstream)
+				abortH2StreamIfNeeded(w)
+				return false
 			}
 			finishUpstream(statusErr, totalElapsed+dUpstream)
 			return !req.Close
@@ -4406,8 +4428,17 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 			}
 			finishUpstream(rErr, initialElapsed+dUpstream)
 			s.stats.Log("WARN", fmt.Sprintf("[FETCH-ERROR] %s: upstream stream truncated: %v", cleanPath, rErr))
+			abortH2StreamIfNeeded(w)
 			return false
 		}
+	}
+
+	if resp.ContentLength >= 0 && totalRead != resp.ContentLength {
+		mismatchErr := fmt.Errorf("content length mismatch")
+		finishUpstream(mismatchErr, initialElapsed+dUpstream)
+		s.stats.Log("WARN", fmt.Sprintf("[FETCH-ERROR] %s: length mismatch: read %d, want %d", cleanPath, totalRead, resp.ContentLength))
+		abortH2StreamIfNeeded(w)
+		return false
 	}
 
 	tFinish := time.Now()
@@ -4417,13 +4448,6 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 		return false
 	}
 	dClient += time.Since(tFinish)
-
-	if resp.ContentLength >= 0 && totalRead != resp.ContentLength {
-		mismatchErr := fmt.Errorf("content length mismatch")
-		finishUpstream(mismatchErr, initialElapsed+dUpstream)
-		s.stats.Log("WARN", fmt.Sprintf("[FETCH-ERROR] %s: length mismatch: read %d, want %d", cleanPath, totalRead, resp.ContentLength))
-		return false
-	}
 	finishUpstream(statusErr, initialElapsed+dUpstream)
 
 	if !cacheDisabled {
@@ -4653,12 +4677,7 @@ func (s *ProxyServer) handleDynamicAPI(w io.Writer, req *http.Request, targetHos
 	}
 	s.stats.Log("INFO", fmt.Sprintf("[BYPASS-API] %d %s %s%s (%dms, %s, %s)", resp.StatusCode, req.Method, targetHost, uri, elapsed, protoStr, reusedStr))
 	if fetchErr != nil {
-		// Headers are already committed. HTTP/1.1 closes the connection on an
-		// interrupted response; HTTP/2 must reset this stream instead of ending
-		// it normally with an incomplete body.
-		if _, ok := w.(*h2ResponseWriter); ok {
-			panic(http.ErrAbortHandler)
-		}
+		abortH2StreamIfNeeded(w)
 	}
 	return keepAlive
 }

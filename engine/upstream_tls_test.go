@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -14,7 +15,11 @@ import (
 )
 
 func TestUpstreamProxyPreservesTLSVerification(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "gbf-tls-test.exe")
+	exeName := "gbf-tls-test"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), exeName)
 	buildCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	if out, err := exec.CommandContext(buildCtx, "go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
