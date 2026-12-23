@@ -20,6 +20,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  commit-policy:
+    name: Commit policy (English-only)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Enforce English-only commit messages
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          cjk_re = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
+
+          shas = subprocess.check_output(
+              ["git", "rev-list", f"{base}..{head}"], text=True
+          ).splitlines()
+
+          violations = []
+          for sha in shas:
+              msg = subprocess.check_output(
+                  ["git", "show", "-s", "--format=%B", sha], text=True
+              )
+              if cjk_re.search(msg):
+                  first_line = msg.splitlines()[0] if msg.splitlines() else ""
+                  violations.append((sha[:10], first_line))
+
+          if violations:
+              print("ERROR: AGENTS.md requires 100% English Git commit subjects and bodies.")
+              for short_sha, subj in violations:
+                  print(f"  - {short_sha}: {subj}")
+              sys.exit(1)
+
+          print(f"Verified {len(shas)} PR commit(s): English-only policy satisfied.")
+          PY
+
   go:
     name: Go checks
     runs-on: ubuntu-latest
