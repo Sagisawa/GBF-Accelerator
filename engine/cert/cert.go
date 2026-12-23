@@ -37,6 +37,9 @@ func NewManager(certsDir string) (*Manager, error) {
 	if err := os.MkdirAll(certsDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create certs dir: %w", err)
 	}
+	if err := protectPrivateKeyDirectory(certsDir); err != nil {
+		return nil, err
+	}
 
 	caCertPath := filepath.Join(certsDir, "ca.crt")
 	caKeyPath := filepath.Join(certsDir, "ca.key")
@@ -153,6 +156,9 @@ func generateCA(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, [
 	if err := os.WriteFile(keyPath, keyPEM, 0600); err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to write CA private key to %s: %w", keyPath, err)
 	}
+	if err := protectPrivateKeyFile(keyPath); err != nil {
+		return nil, nil, nil, err
+	}
 
 	parsedCert, err := x509.ParseCertificate(certDER)
 	if err != nil {
@@ -184,6 +190,9 @@ func (m *Manager) RegenerateCA() error {
 	}
 	if err := os.MkdirAll(certsDir, 0755); err != nil {
 		return fmt.Errorf("failed to create certs dir: %w", err)
+	}
+	if err := protectPrivateKeyDirectory(certsDir); err != nil {
+		return err
 	}
 
 	caCertPath := filepath.Join(certsDir, "ca.crt")
