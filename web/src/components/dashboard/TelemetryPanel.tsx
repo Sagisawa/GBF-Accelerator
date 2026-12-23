@@ -18,8 +18,10 @@ import { fetchTelemetryDetail } from '../../api'
 import { TelemetryDetail } from '../../types'
 import { Card, InsetPanel } from '../common/Card'
 import { Button } from '../common/Button'
+import { DirectPeers } from './DirectPeers'
 
 export interface TelemetryPanelProps {
+  directActive?: boolean
   totalHitRate: number
   ramHitPct: number
   diskHitPct: number
@@ -110,6 +112,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
   isPrefetch,
   prefetchReusedCount,
   onToast,
+  directActive = false,
   initialDetailOpen = false,
   initialDetail = null,
   fetchDetail = fetchTelemetryDetail,
@@ -153,6 +156,14 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
     }
   }, [fetchDetail])
 
+  // A pending snapshot must not bring back addresses from a previous direct session.
+  useEffect(() => {
+    if (directActive) return
+    requestSeqRef.current++
+    setLoadingDetail(false)
+    setDetail(prev => prev?.direct_peers ? { ...prev, direct_peers: undefined } : prev)
+  }, [directActive])
+
   const handleToggleDetail = () => {
     const nextOpen = !isDetailOpen
     setIsDetailOpen(nextOpen)
@@ -163,7 +174,8 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
 
   const handleCopyJson = async () => {
     if (!detail) return
-    const serialized = JSON.stringify(detail, null, 2)
+    // Keep the diagnostic clipboard export free of peer addresses.
+    const serialized = JSON.stringify({ ...detail, direct_peers: undefined }, null, 2)
     let ok = false
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -501,6 +513,8 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
                   </Button>
                 </div>
               )}
+
+              {directActive && detail.direct_peers && <DirectPeers peers={detail.direct_peers} />}
 
               {/* Row 1: Path-level latency breakdown (local vs upstream) */}
               <InsetPanel className="p-3.5 sm:p-4 space-y-2.5">

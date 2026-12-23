@@ -37,6 +37,7 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 }
 
 type upstreamClients struct {
+	peers *directPeers
 	api   *http.Client
 	asset *http.Client
 	proxy string
@@ -284,7 +285,19 @@ func (s *ProxyServer) updateClients(c *config.Config) {
 		backupProxy = ""
 	}
 
-	newPrimary := buildUpstreamClientsWithDialer(c, primaryProxy, s.directDialContext)
+	primaryDial := s.directDialContext
+	var peers *directPeers
+	if c.DirectMode {
+		if oldPrimary != nil {
+			peers = oldPrimary.peers
+		}
+		if peers == nil {
+			peers = &directPeers{}
+		}
+		primaryDial = peers.wrapDial(primaryDial)
+	}
+	newPrimary := buildUpstreamClientsWithDialer(c, primaryProxy, primaryDial)
+	newPrimary.peers = peers
 	var newBackup *upstreamClients
 	if backupProxy != "" {
 		newBackup = buildUpstreamClientsWithDialer(c, backupProxy, s.directDialContext)

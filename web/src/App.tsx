@@ -1426,6 +1426,7 @@ export const App: React.FC = () => {
                 </div>
 
                 <TelemetryPanel
+                  directActive={isRunning && isDirect && Boolean(status?.direct_mode)}
                   totalHitRate={totalHitRate}
                   ramHitPct={ramHitPct}
                   diskHitPct={diskHitPct}

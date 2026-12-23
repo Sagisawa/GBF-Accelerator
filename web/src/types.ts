@@ -70,7 +70,14 @@ export interface LatencyHistogramSnapshot {
   buckets: Record<string, number>;
 }
 
+export interface DirectPeer {
+  host: string;
+  ip: string;
+  last_seen: string;
+}
+
 export interface TelemetryDetail {
+  direct_peers?: { game: DirectPeer[]; assets: DirectPeer[] };
   enabled: boolean;
   paths: {
     api: LatencyPercentiles;
