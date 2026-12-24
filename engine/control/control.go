@@ -2747,7 +2747,7 @@ func (c *ControlServer) getTelemetryDetail() map[string]interface{} {
 		enabled = c.cfgMgr.Get().EnableAPITelemetry
 	}
 
-	return map[string]interface{}{
+	detail := map[string]interface{}{
 		"enabled": enabled,
 		"paths": map[string]interface{}{
 			"api":              formatLatencyPercentiles(c.stats.APILatencySnapshot()),
@@ -2791,6 +2791,12 @@ func (c *ControlServer) getTelemetryDetail() map[string]interface{} {
 			"gc_pause_last_ms": lastPauseMS,
 		},
 	}
+	if c.proxySrv != nil && c.proxySrv.IsRunning() {
+		if game, assets := c.proxySrv.DirectPeers(); game != nil {
+			detail["direct_peers"] = map[string][]proxy.DirectPeer{"game": game, "assets": assets}
+		}
+	}
+	return detail
 }
 
 func (c *ControlServer) handleTelemetryDetail(w http.ResponseWriter, req *http.Request) {

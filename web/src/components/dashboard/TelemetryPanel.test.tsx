@@ -78,6 +78,21 @@ const sampleDetail: TelemetryDetail = {
 }
 
 describe('TelemetryPanel Component', () => {
+  it('shows the direct address only in an expanded, active direct snapshot', () => {
+    const initialDetail = {
+      ...sampleDetail,
+      direct_peers: {
+        game: [{ ip: '192.0.2.8', host: 'game.granbluefantasy.jp', last_seen: '2026-01-02T12:00:00Z' }],
+        assets: [],
+      },
+    }
+    const render = (directActive: boolean, initialDetailOpen: boolean) =>
+      renderToStaticMarkup(<TelemetryPanel {...baseProps} {...{ directActive, initialDetailOpen, initialDetail }} />)
+    expect(render(true, true)).toContain('192.0.2.8')
+    expect(render(false, true)).not.toContain('192.0.2.8')
+    expect(render(true, false)).not.toContain('192.0.2.8')
+  })
+
   it('stays collapsed by default without rendering detail section or calling fetchDetail', () => {
     const fetchSpy = vi.fn()
     const html = renderToStaticMarkup(
