@@ -48,10 +48,7 @@ func TestConsoleWindowPendingLaunch(t *testing.T) {
 func TestConsoleReuseAcrossPortChanges(t *testing.T) {
 	const original = "http://127.0.0.1:8125/"
 	const moved = "http://127.0.0.1:9125/"
-	w := consoleWindowState{url: original, launching: true}
-	// A port change while the browser is starting must survive discovery.
-	w.moveControlPort(8125, 9125)
-	w.finish(42, 7)
+	w := consoleWindowState{url: original, hwnd: 42, pid: 7}
 	activated := 0
 	ops := consoleOps{
 		activate: func(hwnd uintptr, pid uint32) bool {
@@ -63,18 +60,25 @@ func TestConsoleReuseAcrossPortChanges(t *testing.T) {
 		},
 		browser: func() string { t.Fatal("unexpected browser probe"); return "" },
 	}
-	reuse := func(url string) {
-		t.Helper()
-		if err := w.open(url, 880, 640, false, ops); err != nil {
+	// An unchanged port (including after rollback) still reuses the window.
+	for i := 0; i < 2; i++ {
+		if err := w.open(original, 880, 640, false, ops); err != nil {
 			t.Fatal(err)
 		}
 	}
-	reuse(moved)
-	w.moveControlPort(9125, 8125)
-	w.moveControlPort(1234, 5678) // unrelated
-	reuse(original)
 	if activated != 2 || w.launching {
 		t.Fatalf("activated %d, pending %v", activated, w.launching)
+	}
+
+	// Observe the requested address without starting a browser or listener.
+	var opened string
+	ops.browser = func() string { return "" }
+	ops.fallback = func(url string) error { opened = url; return nil }
+	if err := w.open(moved, 880, 640, false, ops); err != nil {
+		t.Fatal(err)
+	}
+	if opened != moved || activated != 2 || w.hwnd != 0 || w.pid != 0 || w.launching {
+		t.Fatalf("opened %q, activations %d, window %d/%d, pending %v", opened, activated, w.hwnd, w.pid, w.launching)
 	}
 }
 
@@ -184,6 +188,12 @@ func TestConsoleWindowReuseWindows(t *testing.T) {
 	if err := os.Mkdir(profile, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Match Chromium's profile identity for all lookups, including the log
+	// window and cleanup, even when TEMP contains an 8.3 short name.
+	profile, err := filepath.EvalSymlinks(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(profile, "First Run"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -284,5 +294,17 @@ func TestConsoleWindowReuseWindows(t *testing.T) {
 	if logWindow() != logs || windows()[0] == logs {
 		t.Fatal("log window was reused or closed")
 	}
-	t.Logf("reopened HWND %d", windows()[0])
+	original := windows()[0]
+	t.Logf("reopened HWND %d", original)
+
+	// Keep the old window alive when the requested URL changes.
+	target += "?other=1"
+	open()
+	wait("new address", func() bool {
+		consoleWindow.mu.Lock()
+		defer consoleWindow.mu.Unlock()
+		return !consoleWindow.launching && consoleWindow.url == target &&
+			consoleWindow.hwnd != original && isConsoleWindow(consoleWindow.hwnd, consoleWindow.pid) &&
+			len(windows()) == 2 && isConsoleWindow(original, profileBrowserPID(profile))
+	})
 }

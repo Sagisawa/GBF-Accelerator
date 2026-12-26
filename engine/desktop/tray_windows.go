@@ -134,8 +134,6 @@ type WindowsTray struct {
 	readyChan chan error
 	doneChan  chan struct{}
 	stopOnce  sync.Once
-
-	controlPort int
 }
 
 var (
@@ -157,7 +155,6 @@ func NewTray(ctrl Controller, iconBytes []byte) Tray {
 }
 
 func (t *WindowsTray) Start() error {
-	t.controlPort = t.ctrl.GetControlPort()
 	activeTrayMu.Lock()
 	activeTray = t
 	activeTrayMu.Unlock()
@@ -328,10 +325,6 @@ func (t *WindowsTray) Update() {
 	defer t.mu.Unlock()
 	if t.hwnd == 0 {
 		return
-	}
-	if port := t.ctrl.GetControlPort(); port != t.controlPort {
-		consoleWindow.moveControlPort(t.controlPort, port)
-		t.controlPort = port
 	}
 	t.setTooltip(t.getTooltipText())
 	procShell_NotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&t.nid)))

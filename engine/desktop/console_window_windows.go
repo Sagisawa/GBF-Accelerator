@@ -49,6 +49,8 @@ func (w *consoleWindowState) open(url string, width, height int, maximized bool,
 		w.mu.Unlock()
 		return nil
 	}
+	// Another local client can change the control port without navigating
+	// this window. Only reuse the address we actually launched.
 	hwnd, pid, same := w.hwnd, w.pid, w.url == url
 	w.url, w.launching = url, true
 	w.mu.Unlock()
@@ -89,18 +91,6 @@ func (w *consoleWindowState) open(url string, width, height int, maximized bool,
 func (w *consoleWindowState) finish(hwnd uintptr, pid uint32) {
 	w.mu.Lock()
 	w.hwnd, w.pid, w.launching = hwnd, pid, false
-	w.mu.Unlock()
-}
-
-// The frontend navigates in place on a control-port change. The config
-// callback also runs on rollback. Don't overwrite a migration on discovery.
-func (w *consoleWindowState) moveControlPort(oldPort, newPort int) {
-	oldURL := fmt.Sprintf("http://127.0.0.1:%d/", oldPort)
-	newURL := fmt.Sprintf("http://127.0.0.1:%d/", newPort)
-	w.mu.Lock()
-	if w.url == oldURL {
-		w.url = newURL
-	}
 	w.mu.Unlock()
 }
 
