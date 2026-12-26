@@ -843,6 +843,11 @@ func (c *ControlServer) handleRoute(w http.ResponseWriter, req *http.Request) {
 			c.handleAndroidAdbInstallHostApp(w, req)
 			return
 		}
+	case "/api/android/adb/install-acc-patch":
+		if req.Method == http.MethodPost {
+			c.handleAndroidAdbInstallAccPatch(w, req)
+			return
+		}
 	case "/api/android/adb/download-tools":
 		if req.Method == http.MethodPost {
 			c.handleAndroidAdbDownloadTools(w, req)

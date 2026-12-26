@@ -1380,6 +1380,88 @@ func (c *ControlServer) handleAndroidAdbInstallHostApp(w http.ResponseWriter, re
 	})
 }
 
+func (c *ControlServer) handleAndroidAdbInstallAccPatch(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Serial         string `json:"serial"`
+		ForceUninstall bool   `json:"force_uninstall"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		c.sendJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "Invalid JSON body"})
+		return
+	}
+
+	serial := strings.TrimSpace(body.Serial)
+	if serial == "" {
+		c.sendJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "未指定设备序列号"})
+		return
+	}
+	if !patcher.IsValidAdbSerial(serial) {
+		c.sendJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "Invalid ADB device serial"})
+		return
+	}
+
+	toolsDir := patcher.GetAndroidToolsDir()
+	exeDir := c.getExeDir()
+	adbPath, err := patcher.FindAdb(toolsDir, exeDir)
+	if err != nil {
+		c.sendJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "ADB 未找到: " + err.Error()})
+		return
+	}
+
+	patcher.SetUpstreamProxy(c.cfgMgr.GetEffectiveUpstreamProxy())
+	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
+	defer cancel()
+
+	apkPath, rel, err := patcher.FetchAccPatchApk(ctx, toolsDir)
+	if err != nil {
+		status := http.StatusInternalServerError
+		errNotice := fmt.Sprintf("获取 ACC Patch 安装包失败: %v", err)
+		if patcher.IsPermissionError(err) {
+			status = http.StatusForbidden
+			errNotice = patcher.ErrPermissionUserNotice
+		}
+		c.sendJSON(w, status, map[string]interface{}{
+			"ok":                  false,
+			"error":               errNotice,
+			"details":             err.Error(),
+			"is_permission_error": patcher.IsPermissionError(err),
+		})
+		return
+	}
+
+	if body.ForceUninstall {
+		_ = patcher.UninstallFromDevice(ctx, adbPath, serial, patcher.AccPatchPackageName)
+	}
+
+	installOut, err := patcher.InstallToDevice(ctx, adbPath, serial, false, []string{apkPath})
+	if err != nil {
+		if errors.Is(err, patcher.ErrSignatureMismatch) {
+			c.sendJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":                 false,
+				"signature_mismatch": true,
+				"error":              "应用签名不一致（如手机上安装了 debug 测试版 ACC Patch），请先卸载旧版再安装正式签名版。",
+				"details":            installOut,
+			})
+			return
+		}
+		c.sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"ok":      false,
+			"error":   fmt.Sprintf("安装 ACC Patch 到设备失败: %v", err),
+			"details": installOut,
+		})
+		return
+	}
+
+	c.sendJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":         true,
+		"message":    fmt.Sprintf("ACC Patch %s 已成功安装至手机！可在手机桌面打开并直接修补浏览器。", rel.Tag),
+		"tag":        rel.Tag,
+		"asset_name": rel.AssetName,
+		"sha256":     rel.SHA256,
+		"output":     installOut,
+	})
+}
+
 func (c *ControlServer) handleAndroidPatchOpenBackup(w http.ResponseWriter, req *http.Request) {
 	backupDir := filepath.Join(config.GetBaseDir(), "backups")
 	absDir, err := filepath.Abs(backupDir)

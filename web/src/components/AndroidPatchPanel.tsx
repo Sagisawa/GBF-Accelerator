@@ -22,7 +22,12 @@ import {
   Globe,
   Archive,
   Menu,
+  Monitor,
+  ExternalLink,
+  Copy,
+  Check,
 } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
 import {
   AndroidEnvStatus,
   AndroidComponentDownloadProgress,
@@ -51,6 +56,7 @@ import {
   probeDeviceApp,
   extractDeviceApp,
   installToDevice,
+  installAccPatchToDevice,
   downloadAdbPlatformTools,
 } from '../api'
 import { useI18n } from '../i18n'
@@ -63,6 +69,8 @@ interface AndroidPatchPanelProps {
   showToast: (msg: string, type: 'success' | 'error' | 'info') => void
   onOpenMobileMenu?: () => void
 }
+
+const ACC_PATCH_RELEASES_URL = 'https://github.com/Sagisawa/accMobile/releases'
 
 const isPermissionErrorText = (msg?: string): boolean => {
   if (!msg) return false
@@ -157,6 +165,19 @@ const formatDeviceBrowserOption = (b: DeviceBrowserItem, t: (k: string) => strin
 
 export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast, onOpenMobileMenu }) => {
   const { t } = useI18n()
+
+  // Top-level mode switch: existing PC patcher vs standalone on-device ACC Patch guide
+  const [patchMode, setPatchMode] = useState<'pc' | 'mobile'>('pc')
+  const [accLinkCopied, setAccLinkCopied] = useState<boolean>(false)
+  const [isInstallingAccPatch, setIsInstallingAccPatch] = useState<boolean>(false)
+  const [accPatchInstallResult, setAccPatchInstallResult] = useState<{
+    ok: boolean
+    message?: string
+    error?: string
+    tag?: string
+    signatureMismatch?: boolean
+    details?: string
+  } | null>(null)
 
   // Environment state
   const [envStatus, setEnvStatus] = useState<AndroidEnvStatus | null>(null)
@@ -802,11 +823,66 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
   const modeIndex = Math.max(0, modeOrder.indexOf(inputMode))
   const onlineAdbCount = adbDevices.filter((d) => d.state === 'device').length
 
+  const handleCopyAccPatchLink = useCallback(() => {
+    navigator.clipboard?.writeText(ACC_PATCH_RELEASES_URL)
+      .then(() => {
+        setAccLinkCopied(true)
+        showToast(t('modals.androidPatch.accPatchCopied'), 'success')
+        setTimeout(() => setAccLinkCopied(false), 2000)
+      })
+      .catch(() => {
+        showToast(ACC_PATCH_RELEASES_URL, 'info')
+      })
+  }, [showToast, t])
+
+  const onlineAdbDevices = adbDevices.filter(d => d.state === 'device')
+  const effectiveAccDevice = onlineAdbDevices.some(d => d.serial === selectedDevice)
+    ? selectedDevice
+    : (onlineAdbDevices[0]?.serial || '')
+
+  const handleInstallAccPatch = useCallback(async (forceUninstall = false) => {
+    if (!effectiveAccDevice || isInstallingAccPatch) return
+    setIsInstallingAccPatch(true)
+    setAccPatchInstallResult(null)
+    try {
+      const res = await installAccPatchToDevice(effectiveAccDevice, forceUninstall)
+      if (res.signature_mismatch) {
+        setAccPatchInstallResult({
+          ok: false,
+          error: res.error,
+          signatureMismatch: true,
+          details: res.details,
+        })
+        showToast(t('modals.androidPatch.accPatchSigMismatchTitle'), 'error')
+      } else if (res.ok) {
+        setAccPatchInstallResult({
+          ok: true,
+          message: res.message,
+          tag: res.tag,
+        })
+        showToast(res.message || t('modals.androidPatch.accPatchInstallSuccess'), 'success')
+      } else {
+        setAccPatchInstallResult({
+          ok: false,
+          error: res.error || res.message,
+          details: res.details,
+        })
+        showToast(res.error || res.message || t('modals.androidPatch.accPatchInstallFailed'), 'error')
+      }
+    } catch (e: any) {
+      const msg = e?.message || t('modals.androidPatch.accPatchInstallFailed')
+      setAccPatchInstallResult({ ok: false, error: msg })
+      showToast(msg, 'error')
+    } finally {
+      setIsInstallingAccPatch(false)
+    }
+  }, [effectiveAccDevice, isInstallingAccPatch, showToast, t])
+
   return (
     <div className="w-full flex flex-col gap-4">
       {/* 1. Liquid Glass Android Cockpit (consistent with HeaderCockpit & Sidebar y=12px) */}
       <section className="liquid-glass rounded-[20px] p-4 sm:p-5">
-        {/* Top Row: Identity, Status Badge, InfoTip & Quick Actions */}
+        {/* Top Row: Identity, Status Badge (PC mode), InfoTip & Quick Actions (PC mode) */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 hairline-b">
           <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
             {onOpenMobileMenu && (
@@ -823,7 +899,7 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
 
             <div
               className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                isEnvironmentReady
+                patchMode === 'pc' && isEnvironmentReady
                   ? 'bg-emerald-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_-4px_rgba(16,185,129,0.5)]'
                   : 'bg-sky-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_4px_14px_-4px_rgba(2,132,199,0.45)]'
               }`}
@@ -837,92 +913,173 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
                   <span>{t('modals.androidPatch.title')}</span>
                   <InfoTip text={t('modals.androidPatch.desc')} />
                 </h1>
-                <Badge variant={isEnvironmentReady ? 'green' : activeErrorMsg ? 'red' : 'amber'}>
-                  {isEnvironmentReady
-                    ? t('modals.androidPatch.envReady')
-                    : activeErrorMsg
-                    ? t('modals.androidPatch.envFailed')
-                    : t('modals.androidPatch.envMissing')}
-                </Badge>
-              </div>
-              <div className="flex items-center gap-x-3 gap-y-1 text-xs text-label-tertiary flex-wrap">
-                {envStatus?.tools_disk_bytes ? (
-                  <span className="inline-flex items-center gap-1 font-mono tnum whitespace-nowrap">
-                    <HardDrive className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                    <span>{t('modals.androidPatch.toolchainSize')}</span>
-                    <strong className="text-label-secondary font-semibold">
-                      {formatBytes(envStatus.tools_disk_bytes)}
-                    </strong>
-                  </span>
-                ) : null}
-                {onlineAdbCount > 0 ? (
-                  <span className="inline-flex items-center gap-1.5 text-sys-green font-medium whitespace-nowrap">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                    <span>{t('modals.androidPatch.devicesConnected', { count: onlineAdbCount })}</span>
-                  </span>
+                {patchMode === 'pc' ? (
+                  <Badge variant={isEnvironmentReady ? 'green' : activeErrorMsg ? 'red' : 'amber'}>
+                    {isEnvironmentReady
+                      ? t('modals.androidPatch.envReady')
+                      : activeErrorMsg
+                      ? t('modals.androidPatch.envFailed')
+                      : t('modals.androidPatch.envMissing')}
+                  </Badge>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t('modals.androidPatch.devicesNotConnected')}</span>
-                  </span>
+                  <Badge variant="amber">{t('modals.androidPatch.modeMobileBadge')}</Badge>
                 )}
               </div>
+              {patchMode === 'pc' ? (
+                <div className="flex items-center gap-x-3 gap-y-1 text-xs text-label-tertiary flex-wrap">
+                  {envStatus?.tools_disk_bytes ? (
+                    <span className="inline-flex items-center gap-1 font-mono tnum whitespace-nowrap">
+                      <HardDrive className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                      <span>{t('modals.androidPatch.toolchainSize')}</span>
+                      <strong className="text-label-secondary font-semibold">
+                        {formatBytes(envStatus.tools_disk_bytes)}
+                      </strong>
+                    </span>
+                  ) : null}
+                  {onlineAdbCount > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 text-sys-green font-medium whitespace-nowrap">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                      <span>{t('modals.androidPatch.devicesConnected', { count: onlineAdbCount })}</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('modals.androidPatch.devicesNotConnected')}</span>
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-label-tertiary">
+                  {t('modals.androidPatch.accPatchSubtitle')}
+                </p>
+              )}
             </div>
           </div>
 
-          {/* Right Quick Actions */}
-          <div className="flex items-center gap-2 self-end lg:self-center shrink-0 flex-wrap">
-            <Button
-              type="button"
-              variant="desktop"
-              size="sm"
-              icon={<Archive className="w-3.5 h-3.5" />}
-              onClick={handleOpenBackup}
-              title={t('modals.androidPatch.backupTooltip')}
-            >
-              {t('modals.androidPatch.backupBtn')}
-            </Button>
-            <Button
-              type="button"
-              variant="desktop"
-              size="sm"
-              icon={<RefreshCw className={`w-3.5 h-3.5 ${loadingEnv ? 'animate-spin' : ''}`} />}
-              onClick={checkEnv}
-              disabled={loadingEnv}
-              title={t('modals.androidPatch.checkDepsTooltip')}
-            >
-              {t('modals.androidPatch.checkDepsBtn')}
-            </Button>
-            {isEnvironmentReady ? (
+          {/* Right Quick Actions (PC mode only) */}
+          {patchMode === 'pc' && (
+            <div className="flex items-center gap-2 self-end lg:self-center shrink-0 flex-wrap">
               <Button
                 type="button"
                 variant="desktop"
                 size="sm"
-                icon={<Trash2 className="w-3.5 h-3.5 text-rose-500" />}
-                onClick={handleUninstallAllEnv}
-                disabled={isUninstallingAll || isDownloadActive}
-                title={t('modals.androidPatch.uninstallEnvTooltip')}
-                className="hover:!text-rose-600 dark:hover:!text-rose-400 hover:!border-rose-500/30"
+                icon={<Archive className="w-3.5 h-3.5" />}
+                onClick={handleOpenBackup}
+                title={t('modals.androidPatch.backupTooltip')}
               >
-                {t('modals.androidPatch.uninstallEnvBtn')}
+                {t('modals.androidPatch.backupBtn')}
               </Button>
-            ) : (
               <Button
                 type="button"
-                variant="primary"
+                variant="desktop"
                 size="sm"
-                icon={<Zap className="w-3.5 h-3.5 fill-current" />}
-                onClick={handleInstallAllEnv}
-                disabled={isInstallingAll || isDownloadActive}
+                icon={<RefreshCw className={`w-3.5 h-3.5 ${loadingEnv ? 'animate-spin' : ''}`} />}
+                onClick={checkEnv}
+                disabled={loadingEnv}
+                title={t('modals.androidPatch.checkDepsTooltip')}
               >
-                {t('modals.androidPatch.installEnvBtn')}
+                {t('modals.androidPatch.checkDepsBtn')}
               </Button>
-            )}
-          </div>
+              {isEnvironmentReady ? (
+                <Button
+                  type="button"
+                  variant="desktop"
+                  size="sm"
+                  icon={<Trash2 className="w-3.5 h-3.5 text-rose-500" />}
+                  onClick={handleUninstallAllEnv}
+                  disabled={isUninstallingAll || isDownloadActive}
+                  title={t('modals.androidPatch.uninstallEnvTooltip')}
+                  className="hover:!text-rose-600 dark:hover:!text-rose-400 hover:!border-rose-500/30"
+                >
+                  {t('modals.androidPatch.uninstallEnvBtn')}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={<Zap className="w-3.5 h-3.5 fill-current" />}
+                  onClick={handleInstallAllEnv}
+                  disabled={isInstallingAll || isDownloadActive}
+                >
+                  {t('modals.androidPatch.installEnvBtn')}
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Bottom Inset Status Strip: Compact Single-Row Dependency Pills */}
-        <InsetPanel className="mt-3 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+        {/* Two-option Mode Selector */}
+        <div className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="tablist" aria-label={t('modals.androidPatch.title')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={patchMode === 'pc'}
+            onClick={() => setPatchMode('pc')}
+            className={`text-left rounded-2xl border px-4 py-3 flex items-center gap-3.5 transition-colors cursor-pointer ui-control ${
+              patchMode === 'pc'
+                ? 'bg-sys-blueBg border-sky-500/40 ring-1 ring-sky-500/20'
+                : 'bg-surface-active border-hairline hover:border-sky-500/25'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                patchMode === 'pc'
+                  ? 'bg-sky-600 text-white'
+                  : 'bg-slate-500/10 text-label-secondary'
+              }`}
+            >
+              <Monitor className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm sm:text-[15px] font-semibold text-label-primary leading-snug">
+                {t('modals.androidPatch.modePcTitle')}
+              </div>
+              <div className="text-xs text-label-secondary mt-0.5 leading-snug">
+                {t('modals.androidPatch.modePcDesc')}
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={patchMode === 'mobile'}
+            onClick={() => setPatchMode('mobile')}
+            className={`text-left rounded-2xl border px-4 py-3 flex items-center gap-3.5 transition-colors cursor-pointer ui-control ${
+              patchMode === 'mobile'
+                ? 'bg-sys-blueBg border-sky-500/40 ring-1 ring-sky-500/20'
+                : 'bg-surface-active border-hairline hover:border-sky-500/25'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                patchMode === 'mobile'
+                  ? 'bg-sky-600 text-white'
+                  : 'bg-slate-500/10 text-label-secondary'
+              }`}
+            >
+              <Smartphone className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm sm:text-[15px] font-semibold text-label-primary leading-snug">
+                  {t('modals.androidPatch.modeMobileTitle')}
+                </span>
+                <span className="text-[11px] font-medium px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 leading-none">
+                  {t('modals.androidPatch.modeMobileBadge')}
+                </span>
+              </div>
+              <div className="text-xs text-label-secondary mt-0.5 leading-snug">
+                {t('modals.androidPatch.modeMobileDesc')}
+              </div>
+            </div>
+          </button>
+        </div>
+
+        {/* Bottom Inset Status Strip: Compact Single-Row Dependency Pills (PC mode only) */}
+        {patchMode === 'pc' && (
+          <InsetPanel className="mt-3 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
             <span
               className={`px-2 py-0.5 rounded-full border inline-flex items-center gap-1 whitespace-nowrap ${
@@ -989,9 +1146,10 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
             </span>
           </div>
         </InsetPanel>
+        )}
 
         {/* Download Progress Bar if Active */}
-        {isDownloadActive && (
+        {patchMode === 'pc' && isDownloadActive && (
           <InsetPanel className="mt-3 space-y-2">
             <div className="flex items-center justify-between text-xs text-sys-blue">
               <span className="font-semibold">
@@ -1030,19 +1188,228 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
           </InsetPanel>
         )}
 
-        <div className="mt-2.5 px-1 text-[11.5px] text-label-secondary flex items-center gap-1.5 flex-wrap">
-          <span>{t('modals.androidPatch.noPcHint')}</span>
-          <a
-            href="https://github.com/Sagisawa/accMobile/releases"
-            target="_blank"
-            rel="noreferrer"
-            className="text-sys-blue hover:underline font-medium"
-          >
-            ACC Patch
-          </a>
-        </div>
       </section>
 
+      {patchMode === 'mobile' ? (
+        <div className="flex flex-col gap-4">
+          {/* Primary: USB (ADB) One-Click Install */}
+          <Card className="p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="text-base font-bold text-label-primary flex items-center gap-2">
+                  <Download className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>{t('modals.androidPatch.accPatchAdbTitle')}</span>
+                </h2>
+                <p className="text-xs text-label-secondary">
+                  {t('modals.androidPatch.accPatchAdbDesc')}
+                </p>
+              </div>
+              {isAdbFound && (
+                <Button
+                  type="button"
+                  variant="desktop"
+                  size="sm"
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                  onClick={refreshDevices}
+                >
+                  {t('modals.androidPatch.refreshDevicesBtn')}
+                </Button>
+              )}
+            </div>
+
+            {!isAdbFound ? (
+              <InsetPanel className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-label-secondary leading-relaxed">
+                  {t('modals.androidPatch.accPatchAdbMissing')}
+                </p>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={<Download className="w-3.5 h-3.5" />}
+                  onClick={handleDownloadAdb}
+                  disabled={isDownloadingAdb}
+                  loading={isDownloadingAdb}
+                  className="shrink-0"
+                >
+                  {isDownloadingAdb
+                    ? t('modals.androidPatch.downloadingTools')
+                    : t('modals.androidPatch.downloadAdbBtn')}
+                </Button>
+              </InsetPanel>
+            ) : onlineAdbCount === 0 ? (
+              <InsetPanel className="p-4 space-y-1.5 text-xs text-label-secondary">
+                <div className="font-semibold text-label-primary flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span>{t('modals.androidPatch.noAdbDevice')}</span>
+                </div>
+                <p className="leading-relaxed">{t('modals.androidPatch.adbUsbPrompt1')}</p>
+                <p className="leading-relaxed">{t('modals.androidPatch.adbUsbPrompt2')}</p>
+              </InsetPanel>
+            ) : (
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                <select
+                  value={effectiveAccDevice}
+                  onChange={e => {
+                    setSelectedDevice(e.target.value)
+                    setAccPatchInstallResult(null)
+                  }}
+                  aria-label={t('modals.androidPatch.connectedDeviceTitle')}
+                  className="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-surface-active border border-hairline text-sm text-label-primary font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                >
+                  {onlineAdbDevices.map(d => (
+                    <option key={d.serial} value={d.serial}>
+                      {d.model ? `${d.model} (${d.serial})` : d.serial}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  icon={<Download className="w-4 h-4" />}
+                  onClick={() => handleInstallAccPatch(false)}
+                  disabled={!effectiveAccDevice || isInstallingAccPatch}
+                  loading={isInstallingAccPatch}
+                  className="shrink-0"
+                >
+                  {isInstallingAccPatch
+                    ? t('modals.androidPatch.accPatchInstalling')
+                    : t('modals.androidPatch.accPatchInstallBtn')}
+                </Button>
+              </div>
+            )}
+
+            {accPatchInstallResult && (
+              accPatchInstallResult.ok ? (
+                <InsetPanel className="p-3.5 text-xs flex items-start gap-2.5 bg-sys-greenBg border-emerald-500/25">
+                  <CheckCircle2 className="w-4 h-4 text-sys-green shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-label-primary">
+                      {accPatchInstallResult.message || t('modals.androidPatch.accPatchInstallSuccess')}
+                    </div>
+                  </div>
+                </InsetPanel>
+              ) : accPatchInstallResult.signatureMismatch ? (
+                <InsetPanel tone="amber" className="p-3.5 text-xs space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-label-primary">
+                        {t('modals.androidPatch.accPatchSigMismatchTitle')}
+                      </div>
+                      <p className="leading-relaxed opacity-90">{accPatchInstallResult.error}</p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleInstallAccPatch(true)}
+                    disabled={isInstallingAccPatch}
+                    loading={isInstallingAccPatch}
+                  >
+                    {t('modals.androidPatch.accPatchReinstallBtn')}
+                  </Button>
+                </InsetPanel>
+              ) : (
+                <InsetPanel tone="rose" className="p-3.5 text-xs space-y-1">
+                  <div className="flex items-start gap-2.5">
+                    <XCircle className="w-4 h-4 text-sys-red shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{accPatchInstallResult.error}</span>
+                  </div>
+                  {accPatchInstallResult.details && (
+                    <pre className="mt-1.5 p-2 rounded-lg bg-slate-500/10 text-[11px] font-mono whitespace-pre-wrap break-all">
+                      {accPatchInstallResult.details}
+                    </pre>
+                  )}
+                </InsetPanel>
+              )
+            )}
+          </Card>
+
+          {/* Secondary: QR Scan / Direct Download */}
+          <Card className="p-6 sm:p-7 space-y-5">
+            <div className="flex flex-col md:flex-row items-center md:items-start gap-6 sm:gap-8">
+              {/* White QR Container for reliable scanning in both light and dark themes */}
+              <div className="flex flex-col items-center gap-2.5 shrink-0">
+                <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm">
+                  <QRCodeSVG value={ACC_PATCH_RELEASES_URL} size={148} level="M" />
+                </div>
+                <span className="text-xs text-label-tertiary">
+                  {t('modals.androidPatch.accPatchScanHint')}
+                </span>
+              </div>
+
+              {/* Instructions & Primary Actions */}
+              <div className="flex-1 min-w-0 space-y-4 w-full">
+                <div className="space-y-1">
+                  <h2 className="text-base sm:text-lg font-bold text-label-primary leading-snug">
+                    {t('modals.androidPatch.accPatchHeading')}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-label-secondary leading-relaxed">
+                    {t('modals.androidPatch.accPatchLead')}
+                  </p>
+                </div>
+
+                <ol className="space-y-2.5 text-sm text-label-primary leading-relaxed">
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-sys-blueBg text-sys-blue text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                      1
+                    </span>
+                    <span>{t('modals.androidPatch.accPatchStep1')}</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-sys-blueBg text-sys-blue text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                      2
+                    </span>
+                    <span>{t('modals.androidPatch.accPatchStep2')}</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="w-5 h-5 rounded-full bg-sys-blueBg text-sys-blue text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                      3
+                    </span>
+                    <span>{t('modals.androidPatch.accPatchStep3')}</span>
+                  </li>
+                </ol>
+
+                <div className="flex items-center gap-2.5 flex-wrap pt-1">
+                  <a
+                    href={ACC_PATCH_RELEASES_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-surface-active border border-hairline hover:border-sky-500/35 text-label-primary text-sm font-semibold transition-colors ui-control"
+                  >
+                    <ExternalLink className="w-4 h-4 shrink-0 text-sky-500" />
+                    <span>{t('modals.androidPatch.accPatchDownloadBtn')}</span>
+                  </a>
+                  <Button
+                    type="button"
+                    variant="desktop"
+                    size="md"
+                    icon={accLinkCopied ? <Check className="w-4 h-4 text-sys-green" /> : <Copy className="w-4 h-4" />}
+                    onClick={handleCopyAccPatchLink}
+                  >
+                    {accLinkCopied ? t('common.copied') : t('modals.androidPatch.accPatchCopyBtn')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            <InsetPanel className="px-4 py-3.5 text-xs text-label-secondary space-y-1.5 leading-relaxed">
+              <div className="font-semibold text-label-primary">
+                {t('modals.androidPatch.accPatchNotesTitle')}
+              </div>
+              <ul className="list-disc pl-4 space-y-1">
+                <li>{t('modals.androidPatch.accPatchNote1')}</li>
+                <li>{t('modals.androidPatch.accPatchNote2')}</li>
+                <li>{t('modals.androidPatch.accPatchNote3')}</li>
+              </ul>
+            </InsetPanel>
+          </Card>
+        </div>
+      ) : (
+      <>
       {/* 2. Conditional: Environment NOT Ready — Error Alert or Onboarding */}
       {!isEnvironmentReady ? (
         activeErrorMsg ? (
@@ -2123,6 +2490,8 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
           </div>
         )}
       </InsetPanel>
+      </>
+      )}
     </div>
   )
 }

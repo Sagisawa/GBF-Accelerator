@@ -879,6 +879,37 @@ export async function installHostAppToDevice(
   return data
 }
 
+export interface AccPatchInstallResponse {
+  ok: boolean
+  message?: string
+  tag?: string
+  asset_name?: string
+  sha256?: string
+  output?: string
+  signature_mismatch?: boolean
+  error?: string
+  details?: string
+}
+
+export async function installAccPatchToDevice(
+  serial: string,
+  forceUninstall: boolean = false
+): Promise<AccPatchInstallResponse> {
+  const res = await fetch(`${BASE}/api/android/adb/install-acc-patch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ serial, force_uninstall: forceUninstall }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 409 && data.signature_mismatch) {
+    return data
+  }
+  if (!res.ok) {
+    throw new Error(data.error || data.message || `HTTP ${res.status}`)
+  }
+  return data
+}
+
 export type CacheMigrationMode = 'migrate' | 'switch_only' | 'overwrite'
 
 export interface MigrateStandardOptions {

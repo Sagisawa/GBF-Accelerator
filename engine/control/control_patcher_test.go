@@ -680,6 +680,27 @@ func TestControlAndroidAdbInstallHostApp(t *testing.T) {
 	}
 }
 
+func TestControlAndroidAdbInstallAccPatch(t *testing.T) {
+	ctrl, cleanup := setupTestControlServer(t)
+	defer cleanup()
+
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString("not-json"))
+	reqBad.Host = "127.0.0.1:8125"
+	wBad := httptest.NewRecorder()
+	ctrl.handleRoute(wBad, reqBad)
+	if wBad.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request for bad json, got %d", wBad.Code)
+	}
+
+	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":""}`))
+	reqEmpty.Host = "127.0.0.1:8125"
+	wEmpty := httptest.NewRecorder()
+	ctrl.handleRoute(wEmpty, reqEmpty)
+	if wEmpty.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request for empty serial, got %d", wEmpty.Code)
+	}
+}
+
 func TestControlAndroidPatchOpenBackup(t *testing.T) {
 	ctrl, cleanup := setupTestControlServer(t)
 	defer cleanup()
@@ -2166,6 +2187,7 @@ func TestControlAndroidSecurityAndLifecycleGuardrails(t *testing.T) {
 		"/api/android/adb/extract",
 		"/api/android/adb/install",
 		"/api/android/adb/install-host-app",
+		"/api/android/adb/install-acc-patch",
 	}
 	for _, serial := range badSerials {
 		for _, ep := range adbEndpoints {
