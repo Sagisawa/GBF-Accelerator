@@ -1029,6 +1029,18 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
             </div>
           </InsetPanel>
         )}
+
+        <div className="mt-2.5 px-1 text-[11.5px] text-label-secondary flex items-center gap-1.5 flex-wrap">
+          <span>{t('modals.androidPatch.noPcHint')}</span>
+          <a
+            href="https://github.com/Sagisawa/accMobile/releases"
+            target="_blank"
+            rel="noreferrer"
+            className="text-sys-blue hover:underline font-medium"
+          >
+            ACC Patch
+          </a>
+        </div>
       </section>
 
       {/* 2. Conditional: Environment NOT Ready — Error Alert or Onboarding */}

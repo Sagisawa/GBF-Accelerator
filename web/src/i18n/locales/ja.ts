@@ -1067,6 +1067,8 @@ export const ja: TranslationSchema = {
       "faqCertDesc": "「設定」→「一般」→「情報」→「証明書信頼設定」で完全な信頼がオンになっているか確認してください。",
       "faqIpTitle": "• LAN IP が変更された場合",
       "faqIpDesc": "PCのIPが変更された場合は、ここで最新のIPを確認してスマホのWi-Fiプロキシ設定を更新してください。",
+      "faqAndroidNoPcPrefix": "PCに接続できない場合は、端末内パッチツール",
+      "faqAndroidNoPcSuffix": "（実験版・arm64-v8a）も利用できます。",
       "step1DownloadTip": "プロンプトが表示されたら「許可」をタップして構成プロファイルをダウンロードします。",
       "step1OpenSettings": "「設定」→「プロファイルがダウンロード済み」を開き、「インストール」をタップします。",
       "step2SwipeBottom": "最下部までスクロールし、「プロキシを構成」をタップします:",
@@ -1496,7 +1498,8 @@ export const ja: TranslationSchema = {
       "downloadingTools": "プラットフォームツールをダウンロード中...",
       "downloadAdbBtn": "軽量 ADB ツールをダウンロード (約 2.8 MB)",
       "nonSystemWebview": "非システムWebView",
-      "readyFallback": "準備完了"
+      "readyFallback": "準備完了",
+      "noPcHint": "PCに接続できない場合は、端末内で直接パッチできる独立ツール（実験版・arm64-v8a）も利用できます："
     }
   }
 }

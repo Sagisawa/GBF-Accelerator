@@ -1067,6 +1067,8 @@ export const en: TranslationSchema = {
       "faqCertDesc": "Please check if Full Trust is enabled in Settings -> General -> About -> Certificate Trust Settings.",
       "faqIpTitle": "• LAN IP changed?",
       "faqIpDesc": "If your computer IP changes, check the updated IP here and adjust mobile Wi-Fi proxy settings.",
+      "faqAndroidNoPcPrefix": "No PC handy? Try the on-device patcher",
+      "faqAndroidNoPcSuffix": " (experimental, arm64-v8a).",
       "step1DownloadTip": "Click 'Allow' when prompted to download the configuration profile.",
       "step1OpenSettings": "Open Settings -> Profile Downloaded -> Tap Install.",
       "step2SwipeBottom": "Scroll to the bottom and tap 'Configure Proxy':",
@@ -1496,7 +1498,8 @@ export const en: TranslationSchema = {
       "downloadingTools": "Downloading platform tools...",
       "downloadAdbBtn": "Download Lightweight ADB Tools (~2.8 MB)",
       "nonSystemWebview": "Non-system WebView",
-      "readyFallback": "Ready"
+      "readyFallback": "Ready",
+      "noPcHint": "No PC handy? You can patch directly on-device with the standalone experimental tool (arm64-v8a):"
     }
   }
 }

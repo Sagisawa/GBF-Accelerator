@@ -317,6 +317,11 @@ export const MobileGuideModal: React.FC<MobileGuideModalProps> = ({
                     <span className="text-slate-600 leading-relaxed block mt-0.5">
                       {t('modals.mobileGuide.faqAndroidDesc')}
                     </span>
+                    <span className="text-slate-500 leading-relaxed block mt-1">
+                      {t('modals.mobileGuide.faqAndroidNoPcPrefix')}{' '}
+                      <a href="https://github.com/Sagisawa/accMobile/releases" target="_blank" rel="noreferrer" className="text-sky-600 underline">ACC Patch</a>
+                      {t('modals.mobileGuide.faqAndroidNoPcSuffix')}
+                    </span>
                   </div>
                   <div>
                     <strong className="text-slate-700">{t('modals.mobileGuide.faqUrlTitle')}</strong><br />

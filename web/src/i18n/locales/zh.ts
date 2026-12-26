@@ -1065,6 +1065,8 @@ export const zh = {
       "faqCertDesc": "请检查【关于本机】→【证书信任设置】中的完全信任开关是否已开启。",
       "faqIpTitle": "• 局域网 IP 变动？",
       "faqIpDesc": "若电脑 IP 变化，请在此处查看最新 IP 并更新手机 Wi-Fi 代理设置。",
+      "faqAndroidNoPcPrefix": "若不方便连接电脑，也可使用手机端本地修补工具",
+      "faqAndroidNoPcSuffix": "（实验版，arm64-v8a）。",
       "step1DownloadTip": "提示时点击【允许】下载描述文件。",
       "step1OpenSettings": "打开手机系统【设置】→【已下载描述文件】→ 点击【安装】。",
       "step2SwipeBottom": "滑动到底部，点击【配置代理】：",
@@ -1494,7 +1496,8 @@ export const zh = {
       "downloadingTools": "正在下载平台工具...",
       "downloadAdbBtn": "一键下载轻量 ADB 工具 (约 2.8 MB)",
       "nonSystemWebview": "非系统 WebView",
-      "readyFallback": "已就绪"
+      "readyFallback": "已就绪",
+      "noPcHint": "不方便连接电脑？也可在手机端直接使用独立免 PC 本地修补工具（实验版，arm64-v8a）："
     }
   }
 }
