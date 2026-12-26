@@ -28,7 +28,7 @@ GBF-Accelerator caches static game assets (character portraits, audio, battle an
 | :---: | :---: |
 | ![Web Console Dashboard](docs/images/en/dashboard.png) | ![Android No-Root Browser Patcher Workbench](docs/images/en/android_patch.png) |
 
-| Real-Time Live Logs & Telemetry | Mobile Embedded Console (SkyLeap / Via) |
+| Real-Time Live Logs & Telemetry | Mobile Embedded Console (SkyLeap) |
 | :---: | :---: |
 | ![Real-Time Live Logs & Telemetry](docs/images/en/live_logs.png) | ![Mobile Embedded Console](docs/images/en/mobile_dashboard.jpg) |
 
@@ -260,7 +260,7 @@ Dynamic configuration reloading (`POST /api/config/apply`) follows a 4-phase str
 #### Android
 
 ##### Method A: No-Root (Recommended)
-1. Prepare an official SkyLeap APK or a Chromium-based WebView browser APK (e.g. Via).
+1. Prepare an official SkyLeap APK or another system WebView app APK.
 2. Launch the desktop accelerator, navigate to the **Android Patch** tab in the Web Console.
 3. Drag and drop the APK into the patcher workbench. The tool will verify AAPT2 and dependencies.
 4. Click **Start Patching**.

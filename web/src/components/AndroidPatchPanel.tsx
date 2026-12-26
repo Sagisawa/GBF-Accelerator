@@ -1365,7 +1365,6 @@ export const AndroidPatchPanel: React.FC<AndroidPatchPanelProps> = ({ showToast,
                           ) : (
                             <>
                               <option value="com.dena.skyleap">{t('modals.androidPatch.optSkyleap')}</option>
-                              <option value="mark.via.gp">{t('modals.androidPatch.optVia')}</option>
                               <option value="com.android.chrome">{t('modals.androidPatch.optChrome')}</option>
                               <option value="com.kiwibrowser.browser">{t('modals.androidPatch.optKiwi')}</option>
                               <option value="com.microsoft.emmx">{t('modals.androidPatch.optEdge')}</option>

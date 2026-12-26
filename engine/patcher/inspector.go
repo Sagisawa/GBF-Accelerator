@@ -62,7 +62,7 @@ var standalonePackages = map[string]string{
 // CheckIsSystemWebView inspects the given APK paths and package name to verify if it is an Android System WebView browser.
 func CheckIsSystemWebView(apkPaths []string, pkgName string) (isWebView bool, engineDesc string, unsupportedReason string) {
 	if brand, ok := standalonePackages[pkgName]; ok {
-		return false, fmt.Sprintf("独立浏览器内核 (%s · 暂不支持)", brand), fmt.Sprintf("检测到 %s 采用独立浏览器内核，暂不支持。GBF 补丁仅支持基于 Android 系统原生 WebView 的浏览器（如 SkyLeap、Via 等）。", brand)
+		return false, fmt.Sprintf("独立浏览器内核 (%s · 暂不支持)", brand), fmt.Sprintf("检测到 %s 采用独立浏览器内核，暂不支持。GBF 补丁仅支持基于 Android 系统原生 WebView 的浏览器（如 SkyLeap 等）。", brand)
 	}
 
 	for _, apk := range apkPaths {
@@ -75,7 +75,7 @@ func CheckIsSystemWebView(apkPaths []string, pkgName string) (isWebView bool, en
 			for _, eng := range standaloneEngines {
 				if strings.Contains(nameLower, eng.pattern) {
 					_ = zr.Close()
-					return false, fmt.Sprintf("独立浏览器内核 (%s · 暂不支持)", eng.engine), fmt.Sprintf("检测到安装包内包含独立浏览器引擎 (%s: %s)，暂不支持。GBF 补丁仅支持基于 Android 系统原生 WebView 的浏览器（如 SkyLeap、Via 等）。", eng.engine, filepath.Base(f.Name))
+					return false, fmt.Sprintf("独立浏览器内核 (%s · 暂不支持)", eng.engine), fmt.Sprintf("检测到安装包内包含独立浏览器引擎 (%s: %s)，暂不支持。GBF 补丁仅支持基于 Android 系统原生 WebView 的浏览器（如 SkyLeap 等）。", eng.engine, filepath.Base(f.Name))
 				}
 			}
 		}
