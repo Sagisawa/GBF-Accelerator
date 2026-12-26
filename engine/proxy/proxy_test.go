@@ -907,12 +907,15 @@ func TestDynamicAPI_ClientContextCancellation(t *testing.T) {
 
 	srv := NewProxyServer(cfgMgr, certMgr, cacheMgr, stats)
 
+	var enteredOnce sync.Once
+	enteredUpstream := make(chan struct{})
 	upstreamGotCancel := make(chan bool, 1)
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enteredOnce.Do(func() { close(enteredUpstream) })
 		select {
 		case <-r.Context().Done():
 			upstreamGotCancel <- true
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(2 * time.Second):
 			upstreamGotCancel <- false
 			w.WriteHeader(http.StatusOK)
 		}
@@ -922,19 +925,39 @@ func TestDynamicAPI_ClientContextCancellation(t *testing.T) {
 	u, _ := url.Parse(ts.URL)
 	srv.apiClient.Store(ts.Client())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	// Cancel only after the upstream handler is entered so slow TLS handshakes under -race
+	// cannot expire the context before the request reaches upstream.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		select {
+		case <-enteredUpstream:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+u.Host+"/rest/multiraid/condition.json", nil)
 	var buf bytes.Buffer
 	srv.handleDynamicAPI(&buf, req, u.Host)
+	cancel()
+	<-cancelDone
+
+	select {
+	case <-enteredUpstream:
+	default:
+		t.Fatal("upstream handler was never entered")
+	}
 
 	select {
 	case cancelled := <-upstreamGotCancel:
 		if !cancelled {
 			t.Error("expected upstream request to receive context cancellation from client")
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for upstream handler to observe context cancellation")
 	}
 }
