@@ -27,13 +27,17 @@ func TestVerify_PrefetchCollision_LatencyComparison(t *testing.T) {
 	stats := telemetry.NewStats()
 	defer stats.Close()
 
-	const networkLatency = 40 * time.Millisecond // simulated CDN latency
+	const networkLatency = 120 * time.Millisecond // simulated CDN latency
+	const prefetchHeadStart = 70 * time.Millisecond
 	payload := make([]byte, 16*1024)
 	copy(payload, []byte("\x89PNG\r\n\x1a\n"))
 
 	var upstreamHits atomic.Int64
+	upstreamStarted := make(chan struct{})
+	var startedOnce sync.Once
 	ts, client := newMockAssetServer(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)
+		startedOnce.Do(func() { close(upstreamStarted) })
 		time.Sleep(networkLatency)
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("ETag", `"test"`)
@@ -70,11 +74,19 @@ func TestVerify_PrefetchCollision_LatencyComparison(t *testing.T) {
 		})
 	}()
 
-	// 2. Browser request arrives at T = 25ms (Prefetch is already 25ms into the 40ms download)
+	// 2. Wait until prefetch has actually entered the upstream handler, then give it a head start
+	// so cold-start TLS/scheduler jitter (e.g. macOS -race) does not eat the head start.
 	var browserElapsed time.Duration
+	var startTimedOut atomic.Bool
 	go func() {
 		defer wg.Done()
-		time.Sleep(25 * time.Millisecond)
+		select {
+		case <-upstreamStarted:
+		case <-time.After(5 * time.Second):
+			startTimedOut.Store(true)
+			return
+		}
+		time.Sleep(prefetchHeadStart)
 
 		browserStart := time.Now()
 		req, _ := http.NewRequest(http.MethodGet, "https://"+benchHost+path, nil)
@@ -87,8 +99,12 @@ func TestVerify_PrefetchCollision_LatencyComparison(t *testing.T) {
 
 	wg.Wait()
 
+	if startTimedOut.Load() {
+		t.Fatalf("prefetch did not reach upstream server within 5s")
+	}
+
 	t.Logf("Upstream Hits: %d (expected 1)", upstreamHits.Load())
-	t.Logf("Browser Perceived Latency: %v (expected ~15ms remaining time, NOT full 40ms)", browserElapsed)
+	t.Logf("Browser Perceived Latency: %v (expected ~%v remaining time, NOT full %v)", browserElapsed, networkLatency-prefetchHeadStart, networkLatency)
 
 	// Verification assertions:
 	if upstreamHits.Load() != 1 {
@@ -115,7 +131,10 @@ func TestVerify_PrefetchCollision_FollowerCancellation(t *testing.T) {
 	copy(payload, []byte("\x89PNG\r\n\x1a\n"))
 
 	// Upstream takes 500ms
+	upstreamStarted := make(chan struct{})
+	var startedOnce sync.Once
 	ts, client := newMockAssetServer(func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() { close(upstreamStarted) })
 		time.Sleep(500 * time.Millisecond)
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("ETag", `"etag"`)
@@ -149,7 +168,11 @@ func TestVerify_PrefetchCollision_FollowerCancellation(t *testing.T) {
 		})
 	}()
 
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-upstreamStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("prefetch did not reach upstream server within 5s")
+	}
 
 	// 2. Browser request arrives with a short 30ms timeout (simulating client abort)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
