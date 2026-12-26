@@ -3141,3 +3141,137 @@ func TestControl_CacheDirNotWritableAndOpenFolderError(t *testing.T) {
 		t.Fatalf("expected openFolderFn not to be called when MkdirAll fails")
 	}
 }
+
+func TestControlManagedModeGuardrails(t *testing.T) {
+	tempDir := t.TempDir()
+	cacheDir := filepath.Join(tempDir, "cache")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatalf("mkdir cacheDir: %v", err)
+	}
+	certMgr, err := cert.NewManager(filepath.Join(tempDir, "certs"))
+	if err != nil {
+		t.Fatalf("cert.NewManager: %v", err)
+	}
+	cfgMgr := config.NewManager(filepath.Join(tempDir, "config.json"))
+	cfgMgr.Update(func(c *config.Config) {
+		c.CacheDir = cacheDir
+		c.CleanZombies = false
+		c.AutoSystemProxy = false
+		c.AutoStart = false
+	})
+	cacheMgr := cache.NewManager(cacheDir, 16)
+	defer cacheMgr.Close()
+
+	ctrl := NewControlServer(cfgMgr, certMgr, cacheMgr, nil, telemetry.NewStats())
+	ctrl.SetManaged(true)
+
+	makeReq := func(method, path string, body interface{}) *httptest.ResponseRecorder {
+		var r *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		} else {
+			r = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, r)
+		req.Host = "127.0.0.1:8125"
+		req.RemoteAddr = "127.0.0.1:12345"
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		ctrl.handleRoute(w, req)
+		return w
+	}
+
+	// 1. /api/status and /api/cert/status expose managed=true while keeping OS ca_installed honest
+	stW := makeReq(http.MethodGet, "/api/status", nil)
+	if stW.Code != http.StatusOK {
+		t.Fatalf("/api/status expected 200, got %d", stW.Code)
+	}
+	var st map[string]interface{}
+	_ = json.Unmarshal(stW.Body.Bytes(), &st)
+	if st["managed"] != true {
+		t.Fatalf("expected /api/status managed=true, got %+v", st["managed"])
+	}
+
+	certW := makeReq(http.MethodGet, "/api/cert/status", nil)
+	if certW.Code != http.StatusOK {
+		t.Fatalf("/api/cert/status expected 200, got %d", certW.Code)
+	}
+	var certStatus map[string]interface{}
+	_ = json.Unmarshal(certW.Body.Bytes(), &certStatus)
+	if certStatus["managed"] != true || certStatus["installed"] != false {
+		t.Fatalf("expected /api/cert/status managed=true installed=false, got %+v", certStatus)
+	}
+
+	// 2. /api/health reports CA_MANAGED_PINNED (ok) instead of CA_NOT_INSTALLED warning
+	healthW := makeReq(http.MethodGet, "/api/health", nil)
+	if healthW.Code != http.StatusOK {
+		t.Fatalf("/api/health expected 200, got %d", healthW.Code)
+	}
+	var healthResp health.Response
+	_ = json.Unmarshal(healthW.Body.Bytes(), &healthResp)
+	if healthResp.CoreHealth.RootCA.Status != health.StatusOk || healthResp.CoreHealth.RootCA.Code != "CA_MANAGED_PINNED" {
+		t.Fatalf("expected RootCA CA_MANAGED_PINNED ok, got %+v", healthResp.CoreHealth.RootCA)
+	}
+
+	// 3. Conflicting endpoints return 403 MANAGED_MODE_RESTRICTED
+	restrictedRoutes := []struct {
+		path string
+		body interface{}
+	}{
+		{"/api/sysproxy/enable", nil},
+		{"/api/sysproxy/disable", nil},
+		{"/api/startup/set", map[string]bool{"enabled": true}},
+		{"/api/update/download", map[string]string{}},
+		{"/api/update/apply", nil},
+		{"/api/proxy/stop", nil},
+		{"/api/config/apply", map[string]interface{}{"auto_system_proxy": true}},
+		{"/api/config/apply", map[string]interface{}{"auto_pac": true}},
+		{"/api/config/apply", map[string]interface{}{"auto_start": true}},
+		{"/api/config/apply", map[string]interface{}{"clean_zombies": true}},
+		{"/api/config/apply", map[string]interface{}{"auto_check_update": true}},
+		{"/api/config/apply", map[string]interface{}{"listen_port": 18888}},
+		{"/api/config/apply", map[string]interface{}{"listen_port": 8125}},
+		{"/api/config/apply", map[string]interface{}{"control_port": 18889}},
+	}
+	for _, tc := range restrictedRoutes {
+		w := makeReq(http.MethodPost, tc.path, tc.body)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s (%+v) expected 403, got %d: %s", tc.path, tc.body, w.Code, w.Body.String())
+		}
+		var errBody map[string]interface{}
+		_ = json.Unmarshal(w.Body.Bytes(), &errBody)
+		if errBody["code"] != "MANAGED_MODE_RESTRICTED" {
+			t.Fatalf("%s expected code MANAGED_MODE_RESTRICTED, got %+v", tc.path, errBody)
+		}
+	}
+
+	// 4. Normal config updates (direct_mode, upstream_proxy) still succeed in managed mode
+	okApply := makeReq(http.MethodPost, "/api/config/apply", map[string]interface{}{
+		"direct_mode":    true,
+		"upstream_proxy": "",
+	})
+	if okApply.Code != http.StatusOK {
+		t.Fatalf("expected normal /api/config/apply to return 200 in managed mode, got %d: %s", okApply.Code, okApply.Body.String())
+	}
+	if !cfgMgr.Get().DirectMode {
+		t.Fatalf("expected direct_mode=true to persist in managed mode")
+	}
+
+	// 5. /api/app/quit remains allowed so the host browser can stop the sidecar cleanly
+	var quitCalled atomic.Bool
+	ctrl.SetQuitFunc(func() { quitCalled.Store(true) })
+	quitW := makeReq(http.MethodPost, "/api/app/quit", nil)
+	if quitW.Code != http.StatusOK {
+		t.Fatalf("/api/app/quit expected 200 in managed mode, got %d", quitW.Code)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !quitCalled.Load() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !quitCalled.Load() {
+		t.Fatalf("expected quitFunc to be invoked by /api/app/quit")
+	}
+}

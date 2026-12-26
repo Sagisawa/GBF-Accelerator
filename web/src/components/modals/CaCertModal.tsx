@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { Modal } from '../common/Modal'
 import { Button } from '../common/Button'
+import { InsetPanel } from '../common/Card'
 import { ShieldCheck, Download, Copy, Check, Trash2, CheckCircle2, AlertCircle } from 'lucide-react'
 import { installCert, uninstallCert, cleanLegacyCert } from '../../api'
 import { useI18n } from '../../i18n'
@@ -9,6 +10,7 @@ export interface CaCertModalProps {
   isOpen: boolean
   onClose: () => void
   isInstalled: boolean
+  isManaged?: boolean
   fingerprint?: string
   actionType: 'install' | 'uninstall'
   onRefresh?: () => void
@@ -19,6 +21,7 @@ export const CaCertModal: React.FC<CaCertModalProps> = ({
   isOpen,
   onClose,
   isInstalled,
+  isManaged = false,
   fingerprint = '8D:7A:35:CA:F9:19:9B:C5:EE:3B:B4:0D:F9:41:15:F4:F3:57:12:65:94:3D:8B:14:D4:0A:43:19:20:B7:5E:75',
   actionType,
   onRefresh,
@@ -200,11 +203,35 @@ export const CaCertModal: React.FC<CaCertModalProps> = ({
           </div>
         )}
 
+        {isManaged && (
+          <InsetPanel tone="sky" className="text-xs leading-relaxed flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold text-label-primary">{t('modals.caCert.managedNoticeTitle')}</div>
+              <div className="text-label-secondary">{t('modals.caCert.managedNoticeDesc')}</div>
+            </div>
+          </InsetPanel>
+        )}
+
         <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-800">{t('modals.caCert.statusLead')}</span>
-            <span className={`font-bold ${isInstalled ? 'text-emerald-600' : 'text-red-600'}`}>
-              {isInstalled ? t('modals.caCert.statusTrusted') : t('modals.caCert.statusUntrusted')}
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-800">
+              {isManaged ? t('modals.caCert.osStatusLead') : t('modals.caCert.statusLead')}
+            </span>
+            <span
+              className={`font-bold ${
+                isInstalled
+                  ? 'text-emerald-600'
+                  : isManaged
+                  ? 'text-slate-600 dark:text-slate-300'
+                  : 'text-red-600'
+              }`}
+            >
+              {isInstalled
+                ? t('modals.caCert.statusTrusted')
+                : isManaged
+                ? t('modals.caCert.osStatusOptional')
+                : t('modals.caCert.statusUntrusted')}
             </span>
           </div>
 

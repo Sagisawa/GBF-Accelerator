@@ -143,6 +143,7 @@ func main() {
 	verifyUpstreamTLS := flag.Bool("verify-upstream-tls", false, "Verify upstream TLS certificates")
 	noGUI := flag.Bool("nogui", false, "Run in headless CLI mode without system tray")
 	headless := flag.Bool("headless", false, "Alias for -nogui")
+	managed := flag.Bool("managed", false, "Run as a managed sidecar hosted by an embedding browser")
 	watchStdin := flag.Bool("watch-stdin", false, "Exit gracefully when stdin pipe is closed by parent process")
 	openBrowser := flag.Bool("open-browser", false, "Automatically open Web console in browser on startup")
 	minimized := flag.Bool("minimized", false, "Start minimized in system tray without opening window")
@@ -215,6 +216,11 @@ func main() {
 		}
 		if flagWasSet("shimakaze-mode") {
 			c.ShimakazeMode = *shimakazeMode
+		}
+		if *managed {
+			c.CleanZombies = false
+			c.AutoSystemProxy = false
+			c.AutoStart = false
 		}
 	})
 
@@ -327,6 +333,9 @@ func main() {
 
 	// 7. Initialize Control Server
 	ctrlSrv := control.NewControlServer(cfgMgr, certMgr, cacheMgr, proxySrv, stats)
+	if *managed {
+		ctrlSrv.SetManaged(true)
+	}
 	if err := ctrlSrv.Start(); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "[-] Failed to start Control Server: %v\n", err)
 		proxySrv.Stop()
@@ -334,7 +343,7 @@ func main() {
 	}
 
 	// 8. Auto mount System PAC proxy if configured
-	if curCfg.AutoSystemProxy {
+	if curCfg.AutoSystemProxy && !*managed {
 		pacURL := fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", curCfg.ListenPort)
 		if err := sysproxy.EnablePACProxy(pacURL); err != nil {
 			stats.Log("WARN", fmt.Sprintf("[SYSPROXY] Failed to set system PAC proxy: %v", err))
@@ -342,9 +351,11 @@ func main() {
 			stats.Log("INFO", fmt.Sprintf("[SYSPROXY] Mounted system PAC proxy: %s", pacURL))
 		}
 	}
-	defer sysproxy.CleanupOnExit()
+	if !*managed {
+		defer sysproxy.CleanupOnExit()
+	}
 
-	if curCfg.AutoStart {
+	if curCfg.AutoStart && !*managed {
 		if err := startup.SetStartupEnabled(true); err != nil {
 			stats.Log("WARN", fmt.Sprintf("[STARTUP] Failed to enable auto-start: %v", err))
 		}
@@ -376,7 +387,7 @@ func main() {
 	}
 
 	var tray desktop.Tray
-	if !*noGUI && !*headless {
+	if !*noGUI && !*headless && !*managed {
 		tray = desktop.NewTray(appCtrl, ui.AppIconBytes)
 		if err := tray.Start(); err != nil {
 			fmt.Printf("[*] Desktop tray not available in current session: %v\n", err)
@@ -390,11 +401,11 @@ func main() {
 	}
 
 	consoleURL := fmt.Sprintf("http://127.0.0.1:%d/", curCfg.ControlPort)
-	if !*noGUI && !*headless && !*minimized {
+	if !*noGUI && !*headless && !*minimized && !*managed {
 		if err := appCtrl.OpenAppWindow(consoleURL); err != nil {
 			fmt.Printf("[*] Failed to open app window: %v\n", err)
 		}
-	} else if *openBrowser {
+	} else if *openBrowser && !*managed {
 		_ = appCtrl.OpenAppWindow(consoleURL)
 	}
 
@@ -405,7 +416,9 @@ func main() {
 	desktop.WaitForShutdown(tray, sigCh, quitChan)
 
 	fmt.Println("[*] Shutting down GBF Accelerator Go Core...")
-	sysproxy.CleanupOnExit()
+	if !*managed {
+		sysproxy.CleanupOnExit()
+	}
 	if tray != nil {
 		tray.Stop()
 	}

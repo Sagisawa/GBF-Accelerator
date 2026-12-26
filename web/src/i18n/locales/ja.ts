@@ -62,7 +62,11 @@ export const ja: TranslationSchema = {
     "quitAppTip": "GBF-Accelerator バックグラウンドサービスを完全に終了 (ポート 8124 & 8125 を解放)",
     "terminatedNotice": "GBF-Accelerator バックグラウンドサービスは安全に終了しました。ポート 8124 と 8125 は解放されました。このタブを閉じても問題ありません。",
     "quitSuccess": "アクセラレータは安全に終了し、ポートを解放しました。このタブを閉じることができます。",
-    "quitFailed": "終了に失敗しました"
+    "quitFailed": "終了に失敗しました",
+    "managedBadge": "ブラウザ管理モード",
+    "managedBannerTitle": "GBF Accelerator Browser によって管理中",
+    "managedBannerDesc": "専用ブラウザ内ではアプリ内 X.509 証明書ピン留めが有効なため、システムへのルート証明書インストールは不要です。通常の設定はブラウザ右側の加速パネルをご利用ください。システム PAC・自動起動・ポート・終了操作はホスト側で管理されています。",
+    "managedLifecycleTip": "ホストブラウザ管理中のため、起動・停止・終了はブラウザ側で制御されます"
   },
   "hud": {
     "totalHits": "ローカルキャッシュヒット",
@@ -89,7 +93,8 @@ export const ja: TranslationSchema = {
     "themeDark": "ダークモード",
     "themeLight": "ライトモード",
     "collapse": "サイドバーを折りたたむ",
-    "expand": "サイドバーを展開"
+    "expand": "サイドバーを展開",
+    "updateManagedTip": "ホストブラウザ管理中のため、ブラウザ本体の更新機能をご利用ください"
   },
   "tabs": {
     "core": "コア加速・制御",
@@ -176,6 +181,12 @@ export const ja: TranslationSchema = {
       "certFingerprintLabel": "SHA-256 フィンガープリント: ",
       "certInstalled": "インストール・信頼済み",
       "certNotInstalled": "未インストール",
+      "certManagedPinned": "アプリ内信頼済み (管理中)",
+      "certManagedStatus": "アプリ内証明書ピン留めで自動信頼済み（専用ブラウザではシステム登録不要）",
+      "certSystemUntrustedHint": "OS ルートストア: 未インストール（外部の Chrome / Edge を接続する場合のみ必要）",
+      "certSystemTrustedHint": "OS ルートストア: システムにもインストール・信頼済み",
+      "managedDisabledTip": "ブラウザ管理モードではホストとの競合を防ぐため無効化されています",
+      "portManagedTip": "ホストブラウザ管理中のため、待受ポートの変更は無効化されています",
       "certFingerprint": "フィンガープリント: {fingerprint}",
       "certInstallBtn": "ルート証明書をインストール",
       "certUninstallBtn": "ルート証明書をアンインストール",
@@ -821,7 +832,11 @@ export const ja: TranslationSchema = {
       "uninstalledToast": "ルート証明書を正常にアンインストールしました",
       "uninstallFailed": "ルート証明書の登録解除に失敗しました",
       "uninstallFailedError": "証明書の登録解除に失敗しました: {error}",
-      "cleanedLegacy": "{count} 件の残存した古い証明書を正常にクリーンアップしました"
+      "cleanedLegacy": "{count} 件の残存した古い証明書を正常にクリーンアップしました",
+      "managedNoticeTitle": "ブラウザ管理モード（システムへのルート証明書インストール不要）",
+      "managedNoticeDesc": "GBF Accelerator Browser はアプリ内証明書ピン留めによりこのローカル CA を自動信頼しています。専用ブラウザ内でのプレイにシステム登録は不要です。外部の Chrome / Edge ブラウザを併用する場合のみ下からインストールしてください。",
+      "osStatusLead": "OS ルート証明書ストア状態：",
+      "osStatusOptional": "未インストール（外部ブラウザのみ必要）"
     },
     "update": {
       "title": "バージョン確認 & アップデート",
@@ -1129,6 +1144,7 @@ export const ja: TranslationSchema = {
         "PAC_EMPTY": "生成された PAC スクリプトが空です",
         "PAC_PORT_MISMATCH": "PAC のプロキシポートがデータプレーンポートと一致しません",
         "CA_OK": "Root CA 証明書はインストールされ有効です",
+        "CA_MANAGED_PINNED": "ホストブラウザ管理中: アプリ内 X.509 証明書ピン留めで自動信頼済み（システム登録不要）",
         "CA_NOT_CONFIGURED": "証明書保存パスが未設定です",
         "CA_CORRUPTED": "Root CA 証明書が破損しているか解析に失敗しました",
         "CA_EXPIRED": "Root CA 証明書が有効期限切れです。再生成が必要です",

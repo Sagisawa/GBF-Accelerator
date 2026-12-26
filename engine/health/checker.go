@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gbf-proxy/cache"
@@ -41,6 +42,7 @@ type Checker struct {
 	probeFn          func(ctx context.Context, url string) (int, []byte, error)
 	readProbeFn      func(path string) ([]byte, error)
 	firewallStatusFn func(port int) (firewall.Status, error)
+	managed          atomic.Bool
 }
 
 // NewChecker creates a new Checker instance with default loopback probe implementation.
@@ -80,6 +82,16 @@ func (c *Checker) SetFirewallStatusFunc(fn func(port int) (firewall.Status, erro
 	c.firewallStatusFn = fn
 }
 
+// SetManaged marks whether the engine is running as a browser-managed sidecar with in-app CA pinning.
+func (c *Checker) SetManaged(managed bool) {
+	c.managed.Store(managed)
+}
+
+// IsManaged reports whether the engine is running in browser-managed sidecar mode.
+func (c *Checker) IsManaged() bool {
+	return c.managed.Load()
+}
+
 func (c *Checker) defaultProbe(ctx context.Context, url string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -115,6 +127,10 @@ func (c *Checker) enrichItem(item *HealthItem) {
 	item.Repairable = desc.Repairable
 	item.RequiresConfirmation = desc.RequiresConfirmation
 	item.RequiresElevation = desc.RequiresElevation
+	if c.managed.Load() && desc.Action == ActionRegenerateAndInstallRootCA {
+		// In browser-managed mode, CA regeneration skips OS root store installation and does not require UAC elevation.
+		item.RequiresElevation = false
+	}
 	item.Action = desc.Action
 }
 
@@ -530,6 +546,9 @@ func (c *Checker) checkRootCA() (item HealthItem) {
 		"fingerprint": fingerprint,
 		"store":       c.certMgr.GetInstallStore(),
 	}
+	if c.managed.Load() {
+		details["managed"] = true
+	}
 	if !notBefore.IsZero() {
 		details["not_before"] = notBefore.Format(time.RFC3339)
 	}
@@ -560,6 +579,16 @@ func (c *Checker) checkRootCA() (item HealthItem) {
 	}
 
 	if !installed {
+		if c.managed.Load() {
+			return HealthItem{
+				Name:       "Root CA 证书与信任",
+				Status:     StatusOk,
+				Code:       "CA_MANAGED_PINNED",
+				Message:    "由宿主浏览器托管：应用内已通过 X.509 证书钉扎自动信任，无需安装系统根证书",
+				Details:    details,
+				Repairable: false,
+			}
+		}
 		return HealthItem{
 			Name:       "Root CA 证书与信任",
 			Status:     StatusWarning,

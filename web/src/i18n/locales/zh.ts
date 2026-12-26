@@ -60,7 +60,11 @@ export const zh = {
     "quitAppTip": "彻底退出 GBF 加速器后台服务 (释放 8124 与 8125 端口)",
     "terminatedNotice": "GBF-Accelerator 后台服务已安全退出，端口 8124 与 8125 已释放。您可以随时关闭此网页标签。",
     "quitSuccess": "加速器后台已安全退出，端口已释放。您可以直接关闭此标签页。",
-    "quitFailed": "退出失败"
+    "quitFailed": "退出失败",
+    "managedBadge": "浏览器托管模式",
+    "managedBannerTitle": "当前由 GBF Accelerator Browser 托管运行",
+    "managedBannerDesc": "专用浏览器内已启用应用内 X.509 证书钉扎，无需向系统安装根证书即可正常加速。日常配置请在浏览器右侧「加速」面板操作；系统 PAC、开机自启、端口与生命周期控制已由宿主接管。",
+    "managedLifecycleTip": "当前由宿主浏览器托管，启停与退出由浏览器自动管理"
   },
   "hud": {
     "totalHits": "本地缓存命中",
@@ -87,7 +91,8 @@ export const zh = {
     "themeDark": "深色模式",
     "themeLight": "浅色模式",
     "collapse": "折叠侧栏",
-    "expand": "展开侧栏"
+    "expand": "展开侧栏",
+    "updateManagedTip": "当前由宿主浏览器托管，请通过浏览器自身更新"
   },
   "tabs": {
     "core": "核心加速与控制",
@@ -174,6 +179,12 @@ export const zh = {
       "certFingerprintLabel": "SHA-256 指纹：",
       "certInstalled": "已安装并信任",
       "certNotInstalled": "未安装",
+      "certManagedPinned": "应用内已信任（托管）",
+      "certManagedStatus": "应用内已通过证书钉扎自动信任（专用浏览器免系统安装）",
+      "certSystemUntrustedHint": "系统根证书库：未安装（仅在使用外部 Chrome / Edge 接入本端口时需要安装）",
+      "certSystemTrustedHint": "系统根证书库：同时已安装并受系统信任",
+      "managedDisabledTip": "当前由宿主浏览器托管，此系统级选项已禁用以防冲突",
+      "portManagedTip": "当前由宿主浏览器托管，监听端口由浏览器统一分配",
       "certFingerprint": "指纹: {fingerprint}",
       "certInstallBtn": "安装根证书",
       "certUninstallBtn": "卸载根证书",
@@ -819,7 +830,11 @@ export const zh = {
       "uninstalledToast": "根证书已成功卸载",
       "uninstallFailed": "注销根证书失败",
       "uninstallFailedError": "注销根证书失败: {error}",
-      "cleanedLegacy": "已成功清理 {count} 个历史残留证书"
+      "cleanedLegacy": "已成功清理 {count} 个历史残留证书",
+      "managedNoticeTitle": "当前处于浏览器托管模式（无需安装系统根证书）",
+      "managedNoticeDesc": "GBF Accelerator Browser 已在应用内自动钉扎并信任此本地根证书，在浏览器内游玩 GBF 无需执行下方安装。仅当你额外使用外部 Chrome / Edge 浏览器接入本代理端口时，才需要安装至系统根证书库。",
+      "osStatusLead": "系统根证书库状态：",
+      "osStatusOptional": "未安装（仅外部浏览器需要）"
     },
     "update": {
       "title": "软件版本检查与更新",
@@ -1127,6 +1142,7 @@ export const zh = {
         "PAC_EMPTY": "生成的 PAC 脚本内容为空",
         "PAC_PORT_MISMATCH": "PAC 脚本分流端口与当前代理监听端口不一致",
         "CA_OK": "Root CA 证书已安装且处于有效期内",
+        "CA_MANAGED_PINNED": "由宿主浏览器托管：应用内已通过 X.509 证书钉扎自动信任，无需安装系统根证书",
         "CA_NOT_CONFIGURED": "证书存储路径未配置",
         "CA_CORRUPTED": "Root CA 证书损坏或解析失败",
         "CA_EXPIRED": "Root CA 证书已过期，需要重新生成与安装",

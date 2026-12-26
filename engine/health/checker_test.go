@@ -592,4 +592,58 @@ func TestChecker_RootCAValidation(t *testing.T) {
 	if !itemExpired.Repairable || !itemExpired.RequiresConfirmation || !itemExpired.RequiresElevation || itemExpired.Action != ActionRegenerateAndInstallRootCA {
 		t.Errorf("CA_EXPIRED must be repairable with confirmation, elevation, and action %s", ActionRegenerateAndInstallRootCA)
 	}
+
+	// 4. Managed sidecar mode with valid but OS-uninstalled CA -> CA_MANAGED_PINNED (StatusOk, non-repairable)
+	checkerManaged := NewChecker(nil, certMgr, nil, nil, nil, nil)
+	checkerManaged.SetManaged(true)
+	itemManaged := checkerManaged.checkRootCA()
+	if itemManaged.Status != StatusOk || itemManaged.Code != "CA_MANAGED_PINNED" {
+		t.Fatalf("expected CA_MANAGED_PINNED with StatusOk, got %s (%s)", itemManaged.Code, itemManaged.Status)
+	}
+	if itemManaged.Repairable {
+		t.Errorf("CA_MANAGED_PINNED should not be repairable")
+	}
+	if itemManaged.Details["managed"] != true {
+		t.Errorf("expected details.managed=true, got %+v", itemManaged.Details)
+	}
+	if itemManaged.Details["installed"] != false {
+		t.Errorf("expected details.installed=false to remain honest, got %+v", itemManaged.Details)
+	}
+
+	// 5. Managed sidecar mode still flags expired CA as CA_EXPIRED (StatusError) without requiring UAC elevation
+	checkerManagedExpired := NewChecker(nil, certMgrExpired, nil, nil, nil, nil)
+	checkerManagedExpired.SetManaged(true)
+	itemManagedExpired := checkerManagedExpired.checkRootCA()
+	if itemManagedExpired.Status != StatusError || itemManagedExpired.Code != "CA_EXPIRED" {
+		t.Fatalf("expected CA_EXPIRED in managed mode, got %s (%s)", itemManagedExpired.Code, itemManagedExpired.Status)
+	}
+	if !itemManagedExpired.Repairable || !itemManagedExpired.RequiresConfirmation || itemManagedExpired.RequiresElevation {
+		t.Fatalf("CA_EXPIRED in managed mode should be repairable with confirmation and WITHOUT UAC elevation, got %+v", itemManagedExpired)
+	}
+
+	// 6. Repairer in managed mode rejects ActionInstallRootCA and skips OS install during regeneration
+	installCalls := 0
+	repairer := NewRepairer(nil, certMgrExpired, nil, nil, nil, checkerManagedExpired, nil)
+	repairer.SetManaged(true)
+	repairer.SetCertInstallFunc(func(string) error {
+		installCalls++
+		return nil
+	})
+	installRes, err := repairer.Repair(context.Background(), RepairRequest{Code: "CA_NOT_INSTALLED"})
+	if err != nil {
+		t.Fatalf("unexpected error from repair: %v", err)
+	}
+	if installRes.Success || installCalls != 0 {
+		t.Fatalf("expected ActionInstallRootCA to be rejected without calling OS install, res=%+v calls=%d", installRes, installCalls)
+	}
+	regenRes, err := repairer.Repair(context.Background(), RepairRequest{Code: "CA_EXPIRED"})
+	if err != nil {
+		t.Fatalf("unexpected error from regen repair: %v", err)
+	}
+	if !regenRes.Success || installCalls != 0 {
+		t.Fatalf("expected CA_EXPIRED regen to succeed without OS install in managed mode, res=%+v calls=%d", regenRes, installCalls)
+	}
+	if len(regenRes.Results) == 0 || !strings.Contains(regenRes.Results[0].Message, "重启宿主浏览器") {
+		t.Fatalf("expected CA_EXPIRED regen message in managed mode to remind restarting host browser, got %+v", regenRes.Results)
+	}
 }

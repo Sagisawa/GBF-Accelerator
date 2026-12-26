@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gbf-proxy/cache"
@@ -199,6 +200,7 @@ var ServerRepairMap = map[string]ActionDesc{
 	"CACHE_PROBE_CORRUPT":            {Repairable: false},
 	"CACHE_DIR_NOT_CONFIGURED":       {Repairable: false},
 	"CA_NOT_CONFIGURED":              {Repairable: false},
+	"CA_MANAGED_PINNED":              {Repairable: false},
 	"CORE_VERSION_INVALID":           {Repairable: false},
 	"CONTROL_PLANE_LISTENER_MISSING": {Repairable: false},
 	"CONTROL_PLANE_INVALID_ADDR":     {Repairable: false},
@@ -226,6 +228,7 @@ type Repairer struct {
 	firewallApply  func(port int) (string, error)
 	firewallStatus func(port int) (firewall.Status, error)
 	certInstall    func(certsDir string) error
+	managed        atomic.Bool
 	repairMu       sync.Mutex
 }
 
@@ -274,6 +277,14 @@ func (r *Repairer) SetFirewallStatusFunc(fn func(port int) (firewall.Status, err
 // SetControlReloadFunc overrides the control plane reload implementation for testing.
 func (r *Repairer) SetControlReloadFunc(fn func(port int) error) {
 	r.controlReload = fn
+}
+
+// SetManaged marks whether the engine is running as a browser-managed sidecar.
+func (r *Repairer) SetManaged(managed bool) {
+	r.managed.Store(managed)
+	if r.checker != nil {
+		r.checker.SetManaged(managed)
+	}
 }
 
 // Repair executes repair actions based on current authoritative health status.
@@ -599,6 +610,9 @@ func (r *Repairer) executeAction(ctx context.Context, code, action string) (bool
 		return true, fmt.Sprintf("缓存目录已成功创建并验证读写: %s", cacheDir), nil
 
 	case ActionInstallRootCA:
+		if r.managed.Load() {
+			return false, "当前处于浏览器托管模式，浏览器内已启用证书钉扎，无需通过自愈安装系统根证书", fmt.Errorf("managed mode restricts system CA installation")
+		}
 		if r.certMgr == nil {
 			return false, "证书管理器未初始化", fmt.Errorf("cert manager is nil")
 		}
@@ -617,6 +631,9 @@ func (r *Repairer) executeAction(ctx context.Context, code, action string) (bool
 		}
 		if err := r.certMgr.RegenerateCA(); err != nil {
 			return false, fmt.Sprintf("重新生成 Root CA 证书失败: %v", err), err
+		}
+		if r.managed.Load() {
+			return true, "Root CA 证书已重新生成（托管模式下无需导入系统证书库；请重启宿主浏览器以刷新应用内证书钉扎）", nil
 		}
 		installFn := r.certMgr.Install
 		if r.certInstall != nil {

@@ -62,7 +62,11 @@ export const en: TranslationSchema = {
     "quitAppTip": "Completely exit GBF-Accelerator background service (releases ports 8124 & 8125)",
     "terminatedNotice": "GBF-Accelerator background service has safely exited. Ports 8124 and 8125 have been released. You may now close this tab.",
     "quitSuccess": "Accelerator backend has exited safely and released ports. You can close this tab.",
-    "quitFailed": "Exit failed"
+    "quitFailed": "Exit failed",
+    "managedBadge": "Browser Managed",
+    "managedBannerTitle": "Managed by GBF Accelerator Browser",
+    "managedBannerDesc": "In-app X.509 certificate pinning is active inside the host browser — no system root CA installation is needed. Use the browser's Accelerator panel for daily settings; system PAC, auto-start, ports, and lifecycle controls are managed by the host.",
+    "managedLifecycleTip": "Managed by the host browser; start, stop, and exit are controlled automatically"
   },
   "hud": {
     "totalHits": "Local Cache Hits",
@@ -89,7 +93,8 @@ export const en: TranslationSchema = {
     "themeDark": "Dark Mode",
     "themeLight": "Light Mode",
     "collapse": "Collapse Sidebar",
-    "expand": "Expand Sidebar"
+    "expand": "Expand Sidebar",
+    "updateManagedTip": "Managed by the host browser; check for updates from the browser app"
   },
   "tabs": {
     "core": "Core Acceleration & Control",
@@ -176,6 +181,12 @@ export const en: TranslationSchema = {
       "certFingerprintLabel": "SHA-256 Fingerprint: ",
       "certInstalled": "Installed & Trusted",
       "certNotInstalled": "Not Installed",
+      "certManagedPinned": "In-App Pinned (Managed)",
+      "certManagedStatus": "Trusted via in-app certificate pinning (no system root CA needed for host browser)",
+      "certSystemUntrustedHint": "OS Root Store: Not installed (only required if connecting an external Chrome/Edge browser)",
+      "certSystemTrustedHint": "OS Root Store: Also installed and trusted by system",
+      "managedDisabledTip": "Disabled in browser-managed mode to avoid conflicts with the host browser",
+      "portManagedTip": "Managed by the host browser; listen port is locked while hosted",
       "certFingerprint": "Fingerprint: {fingerprint}",
       "certInstallBtn": "Install Root CA",
       "certUninstallBtn": "Uninstall Root CA",
@@ -821,7 +832,11 @@ export const en: TranslationSchema = {
       "uninstalledToast": "Root certificate successfully uninstalled",
       "uninstallFailed": "Failed to unregister root certificate",
       "uninstallFailedError": "Failed to unregister certificate: {error}",
-      "cleanedLegacy": "Successfully cleaned {count} legacy certificates"
+      "cleanedLegacy": "Successfully cleaned {count} legacy certificates",
+      "managedNoticeTitle": "Browser-Managed Mode (No System Root CA Needed)",
+      "managedNoticeDesc": "GBF Accelerator Browser automatically trusts this local CA via in-app certificate pinning. You do not need to install it into the OS store to play inside the browser — only install below if you also connect an external Chrome or Edge browser.",
+      "osStatusLead": "OS Root Store Status:",
+      "osStatusOptional": "Not installed (external browsers only)"
     },
     "update": {
       "title": "Software Update & Releases",
@@ -1129,6 +1144,7 @@ export const en: TranslationSchema = {
         "PAC_EMPTY": "Generated PAC script content is empty",
         "PAC_PORT_MISMATCH": "PAC script proxy port does not match data plane port",
         "CA_OK": "Root CA certificate is installed and valid",
+        "CA_MANAGED_PINNED": "Managed by host browser: trusted via in-app X.509 certificate pinning (no system root CA installation required)",
         "CA_NOT_CONFIGURED": "Certificate storage path is not configured",
         "CA_CORRUPTED": "Root CA certificate is corrupted or failed to parse",
         "CA_EXPIRED": "Root CA certificate has expired and needs regeneration",

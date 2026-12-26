@@ -9,6 +9,7 @@ import { SettingToggleRow } from '../common/ToggleSwitch'
 
 export interface NetworkCertCardProps {
   status: RuntimeStatus | null
+  isManaged?: boolean
   loadingAction: string | null
   caStatusKnown: boolean
   isCaInstalled: boolean
@@ -25,6 +26,7 @@ export interface NetworkCertCardProps {
 
 export const NetworkCertCard: React.FC<NetworkCertCardProps> = ({
   status,
+  isManaged = false,
   loadingAction,
   caStatusKnown,
   isCaInstalled,
@@ -40,9 +42,23 @@ export const NetworkCertCard: React.FC<NetworkCertCardProps> = ({
 }) => {
   const { t } = useI18n()
 
-  const badgeVariant = !caStatusKnown ? 'neutral' : isCaInstalled ? 'green' : 'red'
+  const badgeVariant = !caStatusKnown
+    ? 'neutral'
+    : isCaInstalled || isManaged
+    ? 'green'
+    : 'red'
   const badgeText = !caStatusKnown
     ? t('common.loading')
+    : isManaged && !isCaInstalled
+    ? t('cards.network.certManagedPinned')
+    : isCaInstalled
+    ? t('cards.network.certInstalled')
+    : t('cards.network.certNotInstalled')
+
+  const statusText = !caStatusKnown
+    ? t('common.loading')
+    : isManaged
+    ? t('cards.network.certManagedStatus')
     : isCaInstalled
     ? t('cards.network.certInstalled')
     : t('cards.network.certNotInstalled')
@@ -65,12 +81,12 @@ export const NetworkCertCard: React.FC<NetworkCertCardProps> = ({
                 className={
                   !caStatusKnown
                     ? 'text-label-tertiary ml-1'
-                    : isCaInstalled
+                    : isCaInstalled || isManaged
                     ? 'text-sys-green ml-1'
                     : 'text-sys-red ml-1'
                 }
               >
-                {badgeText}
+                {statusText}
               </strong>
             </span>
             <div className="flex items-center gap-2">
@@ -83,6 +99,14 @@ export const NetworkCertCard: React.FC<NetworkCertCardProps> = ({
             </div>
           </div>
 
+          {isManaged && caStatusKnown && (
+            <div className="text-xs text-label-tertiary leading-relaxed">
+              {isCaInstalled
+                ? t('cards.network.certSystemTrustedHint')
+                : t('cards.network.certSystemUntrustedHint')}
+            </div>
+          )}
+
           <InsetPanel className="px-3 py-2 text-xs font-mono text-label-tertiary select-all break-all leading-normal">
             {t('cards.network.certFingerprintLabel')} {caFingerprint || t('common.loading')}
           </InsetPanel>
@@ -92,12 +116,12 @@ export const NetworkCertCard: React.FC<NetworkCertCardProps> = ({
         <div className="pt-1 hairline-t">
           <SettingToggleRow
             label={t('cards.network.autoPacShort')}
-            tooltip={t('cards.network.autoPacTip')}
-            checked={isAutoPac}
+            tooltip={isManaged ? t('cards.network.managedDisabledTip') : t('cards.network.autoPacTip')}
+            checked={isManaged ? false : isAutoPac}
             onChange={onToggleAutoPac}
-            disabled={Boolean(loadingAction)}
+            disabled={Boolean(loadingAction) || isManaged}
           >
-            {isAutoPac && status?.system_proxy_conflict && (
+            {!isManaged && isAutoPac && status?.system_proxy_conflict && (
               <InsetPanel tone="amber" className="mt-2 p-2.5 text-xs leading-relaxed">
                 <span className="font-semibold">{t('cards.network.conflictNotice')}</span>
                 <span className="ml-1 break-all">{status.system_proxy_conflict}</span>
@@ -107,18 +131,18 @@ export const NetworkCertCard: React.FC<NetworkCertCardProps> = ({
 
           <SettingToggleRow
             label={t('cards.network.autoStartShort')}
-            tooltip={t('cards.network.autoStartTip')}
-            checked={isAutoStart}
+            tooltip={isManaged ? t('cards.network.managedDisabledTip') : t('cards.network.autoStartTip')}
+            checked={isManaged ? false : isAutoStart}
             onChange={onToggleAutoStart}
-            disabled={Boolean(loadingAction)}
+            disabled={Boolean(loadingAction) || isManaged}
           />
 
           <SettingToggleRow
             label={t('cards.network.autoUpdateShort')}
-            tooltip={t('cards.network.autoUpdateTip')}
-            checked={isAutoUpdate}
+            tooltip={isManaged ? t('cards.network.managedDisabledTip') : t('cards.network.autoUpdateTip')}
+            checked={isManaged ? false : isAutoUpdate}
             onChange={onToggleAutoUpdate}
-            disabled={Boolean(loadingAction)}
+            disabled={Boolean(loadingAction) || isManaged}
           />
         </div>
       </div>

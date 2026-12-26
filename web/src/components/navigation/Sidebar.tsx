@@ -23,6 +23,7 @@ export interface SidebarProps {
   onTabChange: (tab: 'core' | 'android') => void
   showAndroidPatch: boolean
   isRunning: boolean
+  isManaged?: boolean
   hasUpdate: boolean
   loadingOpenFolder: boolean
   language: 'zh' | 'en' | 'ja'
@@ -46,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTabChange,
   showAndroidPatch,
   isRunning,
+  isManaged = false,
   hasUpdate,
   loadingOpenFolder,
   language,
@@ -288,13 +290,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onCheckUpdate}
-          className={`relative ${baseActionClass}`}
-          title={t('footer.checkUpdate')}
+          disabled={isManaged}
+          className={`relative ${baseActionClass} disabled:opacity-45 disabled:cursor-not-allowed`}
+          title={isManaged ? t('sidebar.updateManagedTip') : t('footer.checkUpdate')}
           aria-label={t('sidebar.checkUpdate') || t('footer.checkUpdate')}
         >
           <div className="relative shrink-0 flex items-center justify-center">
             <RefreshCw className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
-            {hasUpdate && (
+            {hasUpdate && !isManaged && (
               <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900" />
             )}
           </div>

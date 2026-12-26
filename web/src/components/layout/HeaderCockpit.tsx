@@ -36,6 +36,7 @@ const RuntimeUptime: React.FC<{ baseSeconds: number; running: boolean }> = ({ ba
 export interface HeaderCockpitProps {
   status: RuntimeStatus | null
   isRunning: boolean
+  isManaged?: boolean
   isScrolled: boolean
   isTerminated: boolean
   loadingProxy: boolean
@@ -55,6 +56,7 @@ export interface HeaderCockpitProps {
 export const HeaderCockpit: React.FC<HeaderCockpitProps> = ({
   status,
   isRunning,
+  isManaged = false,
   isScrolled,
   isTerminated,
   loadingProxy,
@@ -173,7 +175,13 @@ export const HeaderCockpit: React.FC<HeaderCockpitProps> = ({
                     </span>
                   )}
 
-                  {!isScrolled && updateInfo?.available && (
+                  {!isScrolled && isManaged && (
+                    <span className="text-[10px] sm:text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25 leading-tight whitespace-nowrap">
+                      {t('header.managedBadge')}
+                    </span>
+                  )}
+
+                  {!isScrolled && !isManaged && updateInfo?.available && (
                     <button
                       type="button"
                       onClick={onOpenUpdate}
@@ -238,9 +246,10 @@ export const HeaderCockpit: React.FC<HeaderCockpitProps> = ({
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
-                disabled={loadingProxy || isTerminated}
+                disabled={loadingProxy || isTerminated || isManaged}
                 onClick={onToggleProxy}
-                className={`font-semibold text-white transition-all cursor-pointer select-none active:scale-[0.98] whitespace-nowrap disabled:opacity-50 ${
+                title={isManaged ? t('header.managedLifecycleTip') : undefined}
+                className={`font-semibold text-white transition-all cursor-pointer select-none active:scale-[0.98] whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
                   isScrolled
                     ? 'px-2.5 sm:px-3 py-1.5 rounded-lg text-xs'
                     : 'min-w-[76px] sm:min-w-[100px] px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-[13px]'
@@ -254,12 +263,12 @@ export const HeaderCockpit: React.FC<HeaderCockpitProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isTerminated}
+                disabled={isTerminated || isManaged}
                 onClick={onOpenQuit}
-                className={`ui-control hover:!text-rose-600 dark:hover:!text-rose-400 hover:!border-rose-500/30 transition-all cursor-pointer select-none active:scale-[0.98] flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                className={`ui-control hover:!text-rose-600 dark:hover:!text-rose-400 hover:!border-rose-500/30 transition-all cursor-pointer select-none active:scale-[0.98] flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
                   isScrolled ? 'p-1.5 rounded-lg' : 'p-2 sm:px-3 sm:py-2 rounded-xl text-xs sm:text-[13px] font-medium'
                 }`}
-                title={t('header.quitAppTip')}
+                title={isManaged ? t('header.managedLifecycleTip') : t('header.quitAppTip')}
                 aria-label={t('header.quitApp')}
               >
                 <Power className="w-4 h-4 text-rose-500" />

@@ -1,5 +1,6 @@
 export interface RuntimeStatus {
   version: string;
+  managed?: boolean;
   language?: string;
   platform?: string;
   arch?: string;

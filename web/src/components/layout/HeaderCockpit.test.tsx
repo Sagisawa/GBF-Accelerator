@@ -76,6 +76,21 @@ describe('HeaderCockpit Component', () => {
     expect(html).toContain('pointer-events-none')
     expect(html).toContain('overflow-anchor:none')
   })
+
+  it('shows managed badge, hides update pill, and disables stop/quit buttons in managed mode', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(HeaderCockpit, {
+        ...defaultProps,
+        isManaged: true,
+        isScrolled: false,
+        updateInfo: { available: true, version: '2.7.0' },
+      })
+    )
+
+    expect(html).toContain('浏览器托管模式')
+    expect(html).not.toContain('2.7.0')
+    expect(html).toContain('disabled=""')
+  })
 })
 
 describe('computeHeaderScrolledState (production scroll hysteresis)', () => {

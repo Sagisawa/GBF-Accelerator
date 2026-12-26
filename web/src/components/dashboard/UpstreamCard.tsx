@@ -10,6 +10,7 @@ import { InfoTip } from '../common/InfoTip'
 
 export interface UpstreamCardProps {
   status: RuntimeStatus | null
+  isManaged?: boolean
   upstreamRuntime: UpstreamRuntimeStatus | null
   language: 'zh' | 'en' | 'ja'
   loadingAction: string | null
@@ -49,6 +50,7 @@ export interface UpstreamCardProps {
 
 export const UpstreamCard: React.FC<UpstreamCardProps> = ({
   status,
+  isManaged = false,
   upstreamRuntime,
   language,
   loadingAction,
@@ -405,14 +407,14 @@ export const UpstreamCard: React.FC<UpstreamCardProps> = ({
 
         {/* Listen Port & Allow LAN */}
         <div className="space-y-2.5 pt-2 hairline-t">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap" title={isManaged ? t('cards.network.portManagedTip') : undefined}>
             <label className="text-[13px] sm:text-sm text-label-secondary font-medium">
               {t('cards.network.portLabel')}
             </label>
             <CompoundInputGroup className="w-auto">
               <input
                 type="text"
-                disabled={Boolean(loadingAction)}
+                disabled={Boolean(loadingAction) || isManaged}
                 value={portInput}
                 onChange={(e) => setPortInput(e.target.value)}
                 className="w-16 px-2 py-0.5 text-xs sm:text-[13px] font-mono tnum text-center"
@@ -422,7 +424,7 @@ export const UpstreamCard: React.FC<UpstreamCardProps> = ({
                 variant="desktop"
                 size="xs"
                 onClick={onSavePort}
-                disabled={Boolean(loadingAction)}
+                disabled={Boolean(loadingAction) || isManaged}
                 aria-busy={isActionLoading('save-port')}
               >
                 {isActionLoading('save-port') ? t('common.saving') : t('cards.network.savePort')}
@@ -432,13 +434,18 @@ export const UpstreamCard: React.FC<UpstreamCardProps> = ({
                 variant="ghost"
                 size="xs"
                 onClick={onResetPort}
-                disabled={Boolean(loadingAction)}
+                disabled={Boolean(loadingAction) || isManaged}
                 aria-busy={isActionLoading('reset-port')}
               >
                 {isActionLoading('reset-port') ? t('common.loading') : t('cards.network.resetDefault')}
               </Button>
             </CompoundInputGroup>
           </div>
+          {isManaged && (
+            <div className="text-xs text-label-tertiary leading-relaxed">
+              {t('cards.network.portManagedTip')}
+            </div>
+          )}
 
           <div className="pt-0.5">
             <SettingToggleRow

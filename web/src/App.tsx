@@ -65,6 +65,7 @@ import {
   Power,
   Network,
   AlertOctagon,
+  ShieldCheck,
 } from 'lucide-react'
 import { Sidebar } from './components/navigation/Sidebar'
 import { MobileNavDrawer } from './components/navigation/MobileNavDrawer'
@@ -380,32 +381,6 @@ export const App: React.FC = () => {
       console.warn('SSE connection failed, falling back to polling', e)
     }
 
-    // Background check for newer version on startup
-    checkForUpdate()
-      .then((data) => {
-        if (data?.error) {
-          throw new Error(data.error)
-        }
-        if (data?.has_update && data?.latest_version) {
-          setUpdateInfo({ available: true, version: data.latest_version })
-        }
-      })
-      .catch(() => {
-        fetch('https://api.github.com/repos/Sagisawa/GBF-Accelerator/releases/latest')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            if (!data?.tag_name) return
-            const latest = data.tag_name.replace(/^v/, '').trim()
-            fetchStatus().then((cur) => {
-              const current = (cur?.version || '2.6.2').replace(/^v/, '').trim()
-              if (latest && isNewerVersion(latest, current)) {
-                setUpdateInfo({ available: true, version: latest })
-              }
-            }).catch(() => {})
-          })
-          .catch(() => {})
-      })
-
     const interval = setInterval(() => {
       fetchStatus().then(setStatus).catch(() => {})
       fetchCacheStats().then(setCacheStats).catch(() => {})
@@ -427,6 +402,37 @@ export const App: React.FC = () => {
       if (es) es.close()
     }
   }, [loadState])
+
+  // Background check for newer version on startup (skipped in browser-managed mode)
+  const startupUpdateCheckedRef = useRef(false)
+  useEffect(() => {
+    if (startupUpdateCheckedRef.current || !status) return
+    startupUpdateCheckedRef.current = true
+    if (status.managed === true) return
+
+    checkForUpdate()
+      .then((data) => {
+        if (data?.error) {
+          throw new Error(data.error)
+        }
+        if (data?.has_update && data?.latest_version) {
+          setUpdateInfo({ available: true, version: data.latest_version })
+        }
+      })
+      .catch(() => {
+        fetch('https://api.github.com/repos/Sagisawa/GBF-Accelerator/releases/latest')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data?.tag_name) return
+            const latest = data.tag_name.replace(/^v/, '').trim()
+            const current = (status.version || '2.6.2').replace(/^v/, '').trim()
+            if (latest && isNewerVersion(latest, current)) {
+              setUpdateInfo({ available: true, version: latest })
+            }
+          })
+          .catch(() => {})
+      })
+  }, [status])
 
   // Save user-adjusted window dimensions and maximized state across restarts
   useEffect(() => {
@@ -519,7 +525,7 @@ export const App: React.FC = () => {
 
   // Proxy Start / Stop
   const handleToggleProxy = async () => {
-    if (!status) return
+    if (!status || status.managed === true) return
     setLoadingProxy(true)
     const targetRunning = !status.proxy_running
     try {
@@ -886,6 +892,7 @@ export const App: React.FC = () => {
   }
   // Save Listen Port
   const handleSavePort = async () => {
+    if (status?.managed === true) return
     const p = parseInt(portInput.trim(), 10)
     if (isNaN(p) || p < 1 || p > 65535) {
       showToast(t('toasts.invalidPort'), 'error')
@@ -912,6 +919,7 @@ export const App: React.FC = () => {
   }
   // Reset Listen Port Default
   const handleResetPort = async () => {
+    if (status?.managed === true) return
     await runConfigAction('reset-port', async () => {
       try {
         const resp = await applyConfig({ listen_port: 8124, port: 8124 })
@@ -957,6 +965,7 @@ export const App: React.FC = () => {
   }
   // Toggle System Proxy PAC
   const handleToggleAutoPac = async () => {
+    if (status?.managed === true) return
     const current = Boolean(config.auto_system_proxy ?? config.auto_pac ?? false)
     const next = !current
     await runConfigAction('auto-pac', async () => {
@@ -980,6 +989,7 @@ export const App: React.FC = () => {
   }
   // Toggle Auto Start
   const handleToggleAutoStart = async () => {
+    if (status?.managed === true) return
     const current = Boolean(config.auto_start ?? false)
     const next = !current
     await runConfigAction('auto-start', async () => {
@@ -1003,6 +1013,7 @@ export const App: React.FC = () => {
   }
   // Toggle Auto Check Update
   const handleToggleAutoUpdate = async () => {
+    if (status?.managed === true) return
     const current = Boolean(config.auto_check_update ?? true)
     const next = !current
     await runConfigAction('auto-update', async () => {
@@ -1182,6 +1193,7 @@ export const App: React.FC = () => {
   }
 
   // State derivation
+  const isManaged = status?.managed === true
   const isRunning = Boolean(status?.proxy_running)
   const isDirect = Boolean(config.direct_mode ?? status?.direct_mode ?? false)
   const isShimakaze = Boolean(config.shimakaze_mode ?? false)
@@ -1236,6 +1248,7 @@ export const App: React.FC = () => {
         onTabChange={setActiveTab}
         showAndroidPatch={Boolean(showAndroidPatch)}
         isRunning={isRunning}
+        isManaged={isManaged}
         hasUpdate={Boolean(updateInfo?.available)}
         loadingOpenFolder={loadingOpenFolder}
         language={language}
@@ -1262,6 +1275,7 @@ export const App: React.FC = () => {
         onTabChange={setActiveTab}
         showAndroidPatch={Boolean(showAndroidPatch)}
         isRunning={isRunning}
+        isManaged={isManaged}
         hasUpdate={Boolean(updateInfo?.available)}
         loadingOpenFolder={loadingOpenFolder}
         language={language}
@@ -1306,6 +1320,7 @@ export const App: React.FC = () => {
             <HeaderCockpit
               status={status}
               isRunning={isRunning}
+              isManaged={isManaged}
               isScrolled={isHeaderScrolled}
               isTerminated={isTerminated}
               loadingProxy={loadingProxy}
@@ -1324,6 +1339,16 @@ export const App: React.FC = () => {
               activeTab === 'android' ? 'pt-2.5 sm:pt-3' : 'pt-3 sm:pt-4'
             }`}
           >
+            {isManaged && (
+              <InsetPanel tone="sky" className="px-4 py-3 flex items-start gap-3 text-xs sm:text-[13px] leading-relaxed">
+                <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-label-primary">{t('header.managedBannerTitle')}</div>
+                  <div className="text-label-secondary">{t('header.managedBannerDesc')}</div>
+                </div>
+              </InsetPanel>
+            )}
+
             {activeTab === 'core' ? (
               <>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1360,6 +1385,7 @@ export const App: React.FC = () => {
                   {!isAndroid && (
                     <UpstreamCard
                       status={status}
+                      isManaged={isManaged}
                       upstreamRuntime={upstreamRuntime}
                       language={language}
                       loadingAction={loadingAction}
@@ -1401,6 +1427,7 @@ export const App: React.FC = () => {
                   {!isAndroid && (
                     <NetworkCertCard
                       status={status}
+                      isManaged={isManaged}
                       loadingAction={loadingAction}
                       caStatusKnown={caStatusKnown}
                       isCaInstalled={isCaInstalled}
@@ -1511,6 +1538,7 @@ export const App: React.FC = () => {
           isOpen={caModalAction !== null}
           onClose={() => setCaModalAction(null)}
           isInstalled={isCaInstalled}
+          isManaged={isManaged}
           fingerprint={caFingerprint}
           actionType={caModalAction || 'install'}
           onRefresh={loadState}

@@ -47,6 +47,15 @@ describe('shouldAutoOpenCaGuide (first-launch Root CA guide)', () => {
     expect(shouldAutoOpenCaGuide({ ca_installed: false, platform: 'android' }, false)).toBe(false)
   })
 
+  it('does not trigger when running in browser-managed mode (in-app CA pinning)', () => {
+    expect(
+      shouldAutoOpenCaGuide({ ca_installed: false, managed: true, platform: 'windows' }, false),
+    ).toBe(false)
+    expect(
+      shouldAutoOpenCaGuide({ ca_installed: false, managed: true, platform: 'darwin' }, false),
+    ).toBe(false)
+  })
+
   it('triggers when running on other platforms if CA is not installed', () => {
     expect(shouldAutoOpenCaGuide({ ca_installed: false, platform: 'windows' }, false)).toBe(true)
     expect(shouldAutoOpenCaGuide({ ca_installed: false, platform: 'darwin' }, false)).toBe(true)
