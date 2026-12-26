@@ -124,6 +124,13 @@ type ControlServer struct {
 	checkComponentsFn   func(toolsDir, exeDir string) (bool, bool, []patcher.ComponentStatus, string)
 	runPatchFn          func(ctx context.Context, opts patcher.PatchOptions) (*patcher.BundleResult, error)
 
+	// Android ACC Patch install concurrency guard & mockable hooks
+	accPatchInstallClaim atomic.Bool
+	findAdbFn            func(toolsDir, exeDir string) (string, error)
+	fetchAccPatchFn      func(ctx context.Context, targetDir string) (string, patcher.AccPatchRelease, error)
+	uninstallDevicePkgFn func(ctx context.Context, adbPath, serial, pkg string) error
+	installDeviceApkFn   func(ctx context.Context, adbPath, serial string, isSplit bool, apkPaths []string) (string, error)
+
 	// Desktop shell hooks (mockable in tests so control plane tests never open Explorer
 	// windows or native folder pickers on the machine running them)
 	openFolderFn   func(string) error

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -698,6 +699,179 @@ func TestControlAndroidAdbInstallAccPatch(t *testing.T) {
 	ctrl.handleRoute(wEmpty, reqEmpty)
 	if wEmpty.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 Bad Request for empty serial, got %d", wEmpty.Code)
+	}
+
+	// ADB missing returns 400.
+	ctrl.findAdbFn = func(toolsDir, exeDir string) (string, error) {
+		return "", errors.New("adb missing")
+	}
+	reqNoAdb := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554"}`))
+	reqNoAdb.Host = "127.0.0.1:8125"
+	wNoAdb := httptest.NewRecorder()
+	ctrl.handleRoute(wNoAdb, reqNoAdb)
+	if wNoAdb.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request when ADB missing, got %d", wNoAdb.Code)
+	}
+
+	// Wire fake ADB, fetch, uninstall, install hooks for full flow tests.
+	ctrl.findAdbFn = func(toolsDir, exeDir string) (string, error) {
+		return "/fake/adb", nil
+	}
+	var gotDir string
+	var fbFlag bool
+	ctrl.fetchAccPatchFn = func(ctx context.Context, targetDir string) (string, patcher.AccPatchRelease, error) {
+		gotDir = targetDir
+		return filepath.Join(targetDir, "acc-patch-v0.1.0-aaaaaaaa.apk"), patcher.AccPatchRelease{
+			Tag:          "v0.1.0",
+			AssetName:    "ACC_Patch_v0.1.0_arm64.apk",
+			SHA256:       strings.Repeat("a", 64),
+			FromFallback: fbFlag,
+		}, nil
+	}
+
+	// 1. Happy path uses isolated GetAccPatchDir() and returns 200 OK.
+	ctrl.installDeviceApkFn = func(ctx context.Context, adbPath, serial string, isSplit bool, apkPaths []string) (string, error) {
+		return "Success", nil
+	}
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554"}`))
+	reqOK.Host = "127.0.0.1:8125"
+	wOK := httptest.NewRecorder()
+	ctrl.handleRoute(wOK, reqOK)
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", wOK.Code, wOK.Body.String())
+	}
+	if gotDir != patcher.GetAccPatchDir() {
+		t.Errorf("expected dedicated ACC Patch dir %q, got %q", patcher.GetAccPatchDir(), gotDir)
+	}
+	if gotDir == patcher.GetAndroidToolsDir() {
+		t.Errorf("ACC Patch dir must be decoupled from tools/android")
+	}
+
+	// 2. Fallback flag surfaces honestly in response.
+	fbFlag = true
+	reqFb := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554"}`))
+	reqFb.Host = "127.0.0.1:8125"
+	wFb := httptest.NewRecorder()
+	ctrl.handleRoute(wFb, reqFb)
+	if wFb.Code != http.StatusOK || !strings.Contains(wFb.Body.String(), `"from_fallback":true`) {
+		t.Fatalf("expected 200 OK with from_fallback=true, got %d: %s", wFb.Code, wFb.Body.String())
+	}
+	fbFlag = false
+
+	// 3. Signature mismatch returns 409 Conflict with signature_mismatch=true.
+	ctrl.installDeviceApkFn = func(ctx context.Context, adbPath, serial string, isSplit bool, apkPaths []string) (string, error) {
+		return "INSTALL_FAILED_UPDATE_INCOMPATIBLE", patcher.ErrSignatureMismatch
+	}
+	reqSig := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554"}`))
+	reqSig.Host = "127.0.0.1:8125"
+	wSig := httptest.NewRecorder()
+	ctrl.handleRoute(wSig, reqSig)
+	if wSig.Code != http.StatusConflict || !strings.Contains(wSig.Body.String(), `"signature_mismatch":true`) {
+		t.Fatalf("expected 409 signature_mismatch, got %d: %s", wSig.Code, wSig.Body.String())
+	}
+
+	// 4. force_uninstall failure aborts install and returns 500 instead of swallowing error.
+	installCalled := false
+	ctrl.uninstallDevicePkgFn = func(ctx context.Context, adbPath, serial, pkg string) error {
+		return errors.New("device offline")
+	}
+	ctrl.installDeviceApkFn = func(ctx context.Context, adbPath, serial string, isSplit bool, apkPaths []string) (string, error) {
+		installCalled = true
+		return "Success", nil
+	}
+	reqUninstFail := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554","force_uninstall":true}`))
+	reqUninstFail.Host = "127.0.0.1:8125"
+	wUninstFail := httptest.NewRecorder()
+	ctrl.handleRoute(wUninstFail, reqUninstFail)
+	if wUninstFail.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on uninstall failure, got %d: %s", wUninstFail.Code, wUninstFail.Body.String())
+	}
+	if installCalled {
+		t.Fatal("install must not run after force_uninstall fails")
+	}
+
+	// 5. force_uninstall success proceeds to install and returns 200 OK.
+	var uninstalledPkg string
+	ctrl.uninstallDevicePkgFn = func(ctx context.Context, adbPath, serial, pkg string) error {
+		uninstalledPkg = pkg
+		return nil
+	}
+	reqReinstall := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554","force_uninstall":true}`))
+	reqReinstall.Host = "127.0.0.1:8125"
+	wReinstall := httptest.NewRecorder()
+	ctrl.handleRoute(wReinstall, reqReinstall)
+	if wReinstall.Code != http.StatusOK || uninstalledPkg != patcher.AccPatchPackageName || !installCalled {
+		t.Fatalf("expected successful reinstall of %s, got code=%d pkg=%q installCalled=%v body=%s", patcher.AccPatchPackageName, wReinstall.Code, uninstalledPkg, installCalled, wReinstall.Body.String())
+	}
+
+	// 6. Concurrent request while claim is held returns 409 Conflict immediately.
+	ctrl.accPatchInstallClaim.Store(true)
+	reqBusy := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554"}`))
+	reqBusy.Host = "127.0.0.1:8125"
+	wBusy := httptest.NewRecorder()
+	ctrl.handleRoute(wBusy, reqBusy)
+	ctrl.accPatchInstallClaim.Store(false)
+	if wBusy.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when install already in progress, got %d: %s", wBusy.Code, wBusy.Body.String())
+	}
+
+	// 7. Canceled request context propagates into download stage and releases claim.
+	ctxCanceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctrl.fetchAccPatchFn = func(ctx context.Context, targetDir string) (string, patcher.AccPatchRelease, error) {
+		return "", patcher.AccPatchRelease{}, ctx.Err()
+	}
+	reqCancel := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554"}`)).WithContext(ctxCanceled)
+	reqCancel.Host = "127.0.0.1:8125"
+	wCancel := httptest.NewRecorder()
+	ctrl.handleRoute(wCancel, reqCancel)
+	if wCancel.Code != http.StatusRequestTimeout {
+		t.Fatalf("expected 408 RequestTimeout on canceled download ctx, got %d: %s", wCancel.Code, wCancel.Body.String())
+	}
+	if ctrl.accPatchInstallClaim.Load() {
+		t.Fatal("expected accPatchInstallClaim released after canceled request")
+	}
+
+	// 8. DeadlineExceeded during download returns 504 Gateway Timeout.
+	ctrl.fetchAccPatchFn = func(ctx context.Context, targetDir string) (string, patcher.AccPatchRelease, error) {
+		return "", patcher.AccPatchRelease{}, context.DeadlineExceeded
+	}
+	reqTimeout := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554"}`))
+	reqTimeout.Host = "127.0.0.1:8125"
+	wTimeout := httptest.NewRecorder()
+	ctrl.handleRoute(wTimeout, reqTimeout)
+	if wTimeout.Code != http.StatusGatewayTimeout {
+		t.Fatalf("expected 504 GatewayTimeout on download timeout, got %d: %s", wTimeout.Code, wTimeout.Body.String())
+	}
+
+	// 9. Client disconnecting right as download completes skips uninstall & install.
+	ctxLateCancel, lateCancel := context.WithCancel(context.Background())
+	lateUninstallCalled := false
+	lateInstallCalled := false
+	ctrl.fetchAccPatchFn = func(ctx context.Context, targetDir string) (string, patcher.AccPatchRelease, error) {
+		lateCancel()
+		return filepath.Join(targetDir, "acc-patch-v0.1.0-aaaaaaaa.apk"), patcher.AccPatchRelease{Tag: "v0.1.0"}, nil
+	}
+	ctrl.uninstallDevicePkgFn = func(ctx context.Context, adbPath, serial, pkg string) error {
+		lateUninstallCalled = true
+		return nil
+	}
+	ctrl.installDeviceApkFn = func(ctx context.Context, adbPath, serial string, isSplit bool, apkPaths []string) (string, error) {
+		lateInstallCalled = true
+		return "Success", nil
+	}
+	reqLateCancel := httptest.NewRequest(http.MethodPost, "/api/android/adb/install-acc-patch", bytes.NewBufferString(`{"serial":"emulator-5554","force_uninstall":true}`)).WithContext(ctxLateCancel)
+	reqLateCancel.Host = "127.0.0.1:8125"
+	wLateCancel := httptest.NewRecorder()
+	ctrl.handleRoute(wLateCancel, reqLateCancel)
+	if wLateCancel.Code != http.StatusRequestTimeout {
+		t.Fatalf("expected 408 RequestTimeout on late client cancel, got %d: %s", wLateCancel.Code, wLateCancel.Body.String())
+	}
+	if lateUninstallCalled || lateInstallCalled {
+		t.Fatalf("device mutation must be skipped after client disconnect: uninstall=%v install=%v", lateUninstallCalled, lateInstallCalled)
+	}
+	if ctrl.accPatchInstallClaim.Load() {
+		t.Fatal("expected accPatchInstallClaim released after late cancel")
 	}
 }
 
