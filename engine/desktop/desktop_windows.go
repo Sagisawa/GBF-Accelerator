@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -508,7 +509,8 @@ func applyWindowGeometry(hwnd uintptr, width, height int, maximized bool) bool {
 	return true
 }
 
-func restoreAppWindowGeometry(pid uint32, width, height int, maximized bool) {
+func (w *consoleWindowState) restoreAppWindowGeometry(pid, profilePID uint32, before []uintptr, width, height int, maximized bool) {
+	defer w.mu.Unlock()
 	if pid == 0 {
 		return
 	}
@@ -527,7 +529,16 @@ func restoreAppWindowGeometry(pid uint32, width, height int, maximized bool) {
 	for {
 		tree := findProcessTreePIDs(pid)
 		hwnd := findAppWindowInTree(tree)
-		if hwnd != 0 {
+		if hwnd == 0 && profilePID != 0 {
+			for _, candidate := range profileConsoles(profilePID) {
+				if !slices.Contains(before, candidate) {
+					hwnd = candidate
+					break
+				}
+			}
+		}
+		if hwnd != 0 && isConsoleWindow(hwnd, windowPID(hwnd)) {
+			w.hwnd, w.pid = hwnd, windowPID(hwnd)
 			if applyWindowGeometry(hwnd, width, height, maximized) {
 				return
 			}
@@ -554,22 +565,13 @@ func openAppWindow(url string) error {
 
 // openAppWindowWithGeometry launches the standalone App window using persisted geometry.
 func openAppWindowWithGeometry(url string, width, height int, maximized bool) error {
-	appURL := prepareAppURL(url)
-
 	browserPath := findAppBrowserWindows()
 	if browserPath != "" {
 		userDataDir, err := appModeUserDataDir()
 		if err != nil {
 			return fmt.Errorf("failed to create standalone browser profile: %w", err)
 		}
-		args := buildAppWindowArgs(appURL, userDataDir, width, height, maximized)
-		cmd := exec.Command(browserPath, args...)
-		if err := cmd.Start(); err == nil {
-			pid := uint32(cmd.Process.Pid)
-			go func() {
-				_ = cmd.Wait()
-			}()
-			go restoreAppWindowGeometry(pid, width, height, maximized)
+		if err := consoleWindow.open(browserPath, userDataDir, url, width, height, maximized); err == nil {
 			return nil
 		}
 	}
