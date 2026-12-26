@@ -34,7 +34,7 @@ func TestConsoleWindowPendingLaunch(t *testing.T) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	done := make(chan error, 1)
-	go func() { done <- w.open("", "", "http://127.0.0.1:8125/", 880, 640, false) }()
+	go func() { done <- w.open("http://127.0.0.1:8125/", 880, 640, false, consoleOps{}) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -42,6 +42,132 @@ func TestConsoleWindowPendingLaunch(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("duplicate launch blocked the tray")
+	}
+}
+
+func TestConsoleReuseAcrossPortChanges(t *testing.T) {
+	const original = "http://127.0.0.1:8125/"
+	const moved = "http://127.0.0.1:9125/"
+	w := consoleWindowState{url: original, launching: true}
+	// A port change while the browser is starting must survive discovery.
+	w.moveControlPort(8125, 9125)
+	w.finish(42, 7)
+	activated := 0
+	ops := consoleOps{
+		activate: func(hwnd uintptr, pid uint32) bool {
+			if hwnd != 42 || pid != 7 {
+				t.Fatalf("wrong window %d/%d", hwnd, pid)
+			}
+			activated++
+			return true
+		},
+		browser: func() string { t.Fatal("unexpected browser probe"); return "" },
+	}
+	reuse := func(url string) {
+		t.Helper()
+		if err := w.open(url, 880, 640, false, ops); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reuse(moved)
+	w.moveControlPort(9125, 8125)
+	w.moveControlPort(1234, 5678) // unrelated
+	reuse(original)
+	if activated != 2 || w.launching {
+		t.Fatalf("activated %d, pending %v", activated, w.launching)
+	}
+}
+
+func TestConsoleStaleHandleAndLaunchFailure(t *testing.T) {
+	const target = "http://127.0.0.1:8125/"
+	w := consoleWindowState{url: target, hwnd: 42, pid: 7}
+	dir := t.TempDir()
+	checks, probes, fallbacks := 0, 0, 0
+	ops := consoleOps{
+		activate: func(hwnd uintptr, pid uint32) bool { checks++; return false },
+		browser: func() string {
+			probes++
+			if !w.mu.TryLock() {
+				t.Fatal("browser discovery holds the state lock")
+			}
+			pending := w.launching
+			w.mu.Unlock()
+			if !pending {
+				t.Fatal("launch not reserved")
+			}
+			if err := w.open(target, 880, 640, false, consoleOps{}); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(dir, "missing.exe")
+		},
+		profile: func() (string, error) { return dir, nil },
+		fallback: func(url string) error {
+			fallbacks++
+			if url != target || w.launching || w.hwnd != 0 || w.pid != 0 {
+				t.Fatal("stale launch state at fallback")
+			}
+			return os.ErrNotExist
+		},
+	}
+	for i := 0; i < 2; i++ {
+		if err := w.open(target, 880, 640, false, ops); err != os.ErrNotExist {
+			t.Fatalf("fallback error = %v", err)
+		}
+	}
+	if checks != 1 || probes != 2 || fallbacks != 2 {
+		t.Fatalf("checks %d, launches %d, fallbacks %d", checks, probes, fallbacks)
+	}
+}
+
+func TestConsoleLauncherExit(t *testing.T) {
+	done := make(chan struct{})
+	close(done)
+	start := time.Now()
+	waitForConsole(17, done, func() uint32 { return 0 }, func(uint32, uint32) bool {
+		t.Fatal("scanned after launcher exited without a profile owner")
+		return true
+	})
+	if time.Since(start) > time.Second {
+		t.Fatal("waited for discovery timeout")
+	}
+
+	done = make(chan struct{})
+	var owner uint32
+	scans := 0
+	waitForConsole(17, done, func() uint32 { return owner }, func(root, profilePID uint32) bool {
+		scans++
+		if scans == 1 {
+			if root != 17 || profilePID != 0 {
+				t.Fatal("unexpected initial process")
+			}
+			owner = 23
+			close(done)
+			return false
+		}
+		if root != 0 || profilePID != 23 {
+			t.Fatalf("stale launcher %d or missing delegate %d", root, profilePID)
+		}
+		return true
+	})
+	if scans != 2 {
+		t.Fatalf("got %d discovery passes", scans)
+	}
+}
+
+func TestConsoleSearchFiltersBeforeSelection(t *testing.T) {
+	search := consoleSearch{tree: map[uint32]struct{}{7: {}, 8: {}}, before: []uintptr{1}}
+	match := func(hwnd uintptr, _ uint32) bool {
+		if hwnd == 2 {
+			return isConsoleTitle("Live Traffic & Core Logs - GBF-Accelerator")
+		}
+		return isConsoleTitle("GBF-Accelerator Console")
+	}
+	search.consider(1, 7, match) // already open
+	search.consider(2, 7, match) // larger log window, first in Z order
+	search.consider(3, 9, match) // unrelated browser
+	search.consider(4, 8, match) // new console in delegated browser
+	if len(search.windows) != 1 || search.windows[0] != 4 {
+		t.Fatalf("selected %v", search.windows)
 	}
 }
 
@@ -67,9 +193,13 @@ func TestConsoleWindowReuseWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(page)}).String()
+	ops := nativeConsoleOps()
+	ops.browser = func() string { return browser }
+	ops.profile = func() (string, error) { return profile, nil }
+	ops.fallback = func(string) error { return os.ErrInvalid }
 	open := func() {
 		t.Helper()
-		if err := consoleWindow.open(browser, profile, target, 880, 640, false); err != nil {
+		if err := consoleWindow.open(target, 880, 640, false, ops); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -138,7 +268,7 @@ func TestConsoleWindowReuseWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	logURL := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(logPage)}).String()
-	logCmd := exec.Command(browser, buildAppWindowArgs(logURL, profile, 880, 640, false)...)
+	logCmd := exec.Command(browser, buildAppWindowArgs(logURL, profile, 1220, 740, false)...)
 	if err := logCmd.Start(); err != nil {
 		t.Fatal(err)
 	}

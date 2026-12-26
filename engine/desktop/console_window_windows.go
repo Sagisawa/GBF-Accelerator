@@ -3,52 +3,135 @@
 package desktop
 
 import (
+	"fmt"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
 var (
-	findWindowExW  = user32.NewProc("FindWindowExW")
-	getWindowTextW = user32.NewProc("GetWindowTextW")
-	isIconic       = user32.NewProc("IsIconic")
-	consoleWindow  consoleWindowState
+	allowSetForegroundWindow = user32.NewProc("AllowSetForegroundWindow")
+	findWindowExW            = user32.NewProc("FindWindowExW")
+	getWindowTextW           = user32.NewProc("GetWindowTextW")
+	isIconic                 = user32.NewProc("IsIconic")
+	consoleWindow            consoleWindowState
 )
 
-// Only one standalone console is launched by this process. The launch lock
-// spans asynchronous window discovery, not just cmd.Start. Never wait for
-// Chromium on the tray message loop.
+// Only protect state transitions. Browser probing, Win32 calls and window
+// discovery run outside mu. A concurrent click joins the pending launch.
 type consoleWindowState struct {
-	mu   sync.Mutex
-	hwnd uintptr
-	pid  uint32
-	url  string
+	mu        sync.Mutex
+	launching bool
+	hwnd      uintptr
+	pid       uint32
+	url       string
 }
 
-func (w *consoleWindowState) open(browser, profile, url string, width, height int, maximized bool) error {
+type consoleOps struct {
+	activate func(uintptr, uint32) bool
+	browser  func() string
+	profile  func() (string, error)
+	fallback func(string) error
+}
+
+func nativeConsoleOps() consoleOps {
+	return consoleOps{activateConsole, findAppBrowserWindows, appModeUserDataDir, OpenBrowser}
+}
+
+func (w *consoleWindowState) open(url string, width, height int, maximized bool, ops consoleOps) error {
 	if !w.mu.TryLock() {
 		return nil
 	}
-	if w.activate(url) {
+	if w.launching {
 		w.mu.Unlock()
 		return nil
 	}
+	hwnd, pid, same := w.hwnd, w.pid, w.url == url
+	w.url, w.launching = url, true
+	w.mu.Unlock()
 
-	profilePID := profileBrowserPID(profile)
-	before := profileConsoles(profilePID)
+	// Reuse must not probe the file system, registry or browser profile.
+	if same && hwnd != 0 && ops.activate(hwnd, pid) {
+		w.finish(hwnd, pid)
+		return nil
+	}
+	browser := ops.browser()
+	if browser == "" {
+		w.finish(0, 0)
+		return ops.fallback(url)
+	}
+	profile, err := ops.profile()
+	if err != nil {
+		w.finish(0, 0)
+		return fmt.Errorf("failed to create standalone browser profile: %w", err)
+	}
+	// Normalize short names and directory junctions once, before launch.
+	if canonical, err := filepath.EvalSymlinks(profile); err == nil {
+		profile = canonical
+	}
+	before := profileConsoles(profileBrowserPID(profile))
 	args := buildAppWindowArgs(prepareAppURL(url), profile, width, height, maximized)
 	cmd := exec.Command(browser, args...)
 	if err := cmd.Start(); err != nil {
-		w.mu.Unlock()
-		return err
+		w.finish(0, 0)
+		return ops.fallback(url)
 	}
-	pid := uint32(cmd.Process.Pid)
-	go func() { _ = cmd.Wait() }()
-	w.url, w.hwnd, w.pid = url, 0, 0
-	// Discovery releases the lock when the HWND is ready or times out.
-	go w.restoreAppWindowGeometry(pid, profilePID, before, width, height, maximized)
+	pid = uint32(cmd.Process.Pid)
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	go w.restoreAppWindowGeometry(pid, profile, before, done, width, height, maximized)
 	return nil
+}
+
+func (w *consoleWindowState) finish(hwnd uintptr, pid uint32) {
+	w.mu.Lock()
+	w.hwnd, w.pid, w.launching = hwnd, pid, false
+	w.mu.Unlock()
+}
+
+// The frontend navigates in place on a control-port change. The config
+// callback also runs on rollback. Don't overwrite a migration on discovery.
+func (w *consoleWindowState) moveControlPort(oldPort, newPort int) {
+	oldURL := fmt.Sprintf("http://127.0.0.1:%d/", oldPort)
+	newURL := fmt.Sprintf("http://127.0.0.1:%d/", newPort)
+	w.mu.Lock()
+	if w.url == oldURL {
+		w.url = newURL
+	}
+	w.mu.Unlock()
+}
+
+// A short-lived launcher may delegate to a profile browser outside its
+// process tree. Recheck the owner on every pass, including after Wait.
+func waitForConsole(pid uint32, done <-chan struct{}, owner func() uint32, scan func(root, profilePID uint32) bool) {
+	timeout := time.NewTimer(6 * time.Second)
+	defer timeout.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			pid, done = 0, nil
+		default:
+		}
+		profilePID := owner()
+		if pid == 0 && profilePID == 0 {
+			return
+		}
+		if scan(pid, profilePID) {
+			return
+		}
+		select {
+		case <-timeout.C:
+			return
+		case <-done:
+			pid, done = 0, nil
+		case <-tick.C:
+		}
+	}
 }
 
 func windowPID(hwnd uintptr) uint32 {
@@ -73,6 +156,7 @@ func profileBrowserPID(dir string) uint32 {
 	return windowPID(hwnd)
 }
 
+// Keep in sync with header.documentTitle in web/src/i18n/locales/{zh,en,ja}.ts.
 func isConsoleTitle(title string) bool {
 	switch title {
 	case "GBF-Accelerator 控制台", "GBF-Accelerator Console", "GBF-Accelerator コンソール":
@@ -97,35 +181,28 @@ func isConsoleWindow(hwnd uintptr, pid uint32) bool {
 	return isConsoleTitle(syscall.UTF16ToString(buf[:n]))
 }
 
-// Snapshot existing windows before launching. A different accelerator
-// instance may use the same browser profile but a different control port.
+// Two instances launching simultaneously into the same AppProfile may
+// still see the same new window. Preserve the shared profile and placement.
 func profileConsoles(pid uint32) []uintptr {
 	if pid == 0 {
 		return nil
 	}
-	class, _ := syscall.UTF16PtrFromString("Chrome_WidgetWin_1")
-	var windows []uintptr
-	var hwnd uintptr
-	for {
-		hwnd, _, _ = findWindowExW.Call(0, hwnd, uintptr(unsafe.Pointer(class)), 0)
-		if hwnd == 0 {
-			return windows
-		}
-		if isConsoleWindow(hwnd, pid) {
-			windows = append(windows, hwnd)
-		}
-	}
+	return enumerateConsoles(map[uint32]struct{}{pid: {}}, nil)
 }
 
-func (w *consoleWindowState) activate(url string) bool {
-	if w.url != url || !isConsoleWindow(w.hwnd, w.pid) {
+func activateConsole(hwnd uintptr, pid uint32) bool {
+	if !isConsoleWindow(hwnd, pid) {
 		return false
 	}
 	// SW_RESTORE would unmaximize an already visible console.
-	if minimized, _, _ := isIconic.Call(w.hwnd); minimized != 0 {
-		showWindow.Call(w.hwnd, swRestore)
+	if minimized, _, _ := isIconic.Call(hwnd); minimized != 0 {
+		showWindow.Call(hwnd, swRestore)
 	}
-	setForegroundWindow.Call(w.hwnd)
+	if ok, _, _ := setForegroundWindow.Call(hwnd); ok == 0 && isConsoleWindow(hwnd, pid) {
+		allowSetForegroundWindow.Call(uintptr(pid))
+		bringWindowToTop.Call(hwnd)
+		setForegroundWindow.Call(hwnd)
+	}
 	// Windows can deny foreground activation. The console still exists.
 	return true
 }
