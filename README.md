@@ -18,7 +18,7 @@
 > 📥 **下载开箱即用版**：前往 [GitHub Releases](https://github.com/Sagisawa/GBF-Accelerator/releases) 获取预构建便携包：
 > - **Windows**：下载 `GBF_Accelerator_v2.6.2_GUI.zip`，解压即用。
 > - **macOS**：下载 `GBF_Accelerator_v2.6.2_macOS_universal2.zip`（Universal 2 双架构二进制包，同时原生支持 Intel 与 Apple Silicon Macs），解压即用。
-> - **Android**：支持 **Root（LSPosed）与免 Root** 两种使用方式。
+> - **Android**：支持 **Root（LSPosed）与免 Root** 两种使用方式；免 PC 手机端本地修补可使用独立实验工具 [ACC Patch](https://github.com/Sagisawa/accMobile/releases)（`arm64-v8a`，自动拉取本仓库 `*_Xposed_arm64.apk`）。
 > - 各版本详细更新日志与改动说明请参阅 [CHANGELOG.md](CHANGELOG.md)。
 
 ---

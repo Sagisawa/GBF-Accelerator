@@ -18,7 +18,7 @@ GBF-Accelerator は、ローカルの RAM / SSD 階層化キャッシュと HTTP
 > 📥 **完成版のダウンロード**: [GitHub Releases](https://github.com/Sagisawa/GBF-Accelerator/releases) から最新のポータブルパッケージを入手できます：
 > - **Windows**: `GBF_Accelerator_v2.6.2_GUI.zip` を解凍して即実行可能。
 > - **macOS**: `GBF_Accelerator_v2.6.2_macOS_universal2.zip`（Intel / Apple Silicon 両対応の Universal 2 バイナリ）。
-> - **Android**: **Root（LSPosed）** および **非Root（PC内蔵パッチャー）** の両方に対応。
+> - **Android**: **Root（LSPosed）** および **非Root（PC内蔵パッチャー）** の両方に対応。PC 不要の端末内パッチには独立した実験ツール [ACC Patch](https://github.com/Sagisawa/accMobile/releases)（`arm64-v8a`、本リポジトリの `*_Xposed_arm64.apk` を自動取得）を利用できます。
 > - バージョン別の変更履歴は [CHANGELOG.md](CHANGELOG.md) をご覧ください。
 
 ---

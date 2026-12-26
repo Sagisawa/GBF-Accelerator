@@ -17,7 +17,7 @@ GBF-Accelerator caches static game assets (character portraits, audio, battle an
 > 📥 **Download Ready-to-Use Releases**: Visit [GitHub Releases](https://github.com/Sagisawa/GBF-Accelerator/releases) for pre-built portable archives:
 > - **Windows**: Download `GBF_Accelerator_v2.6.2_GUI.zip`, extract and run.
 > - **macOS**: Download `GBF_Accelerator_v2.6.2_macOS_universal2.zip` (Universal 2 fat binary supporting Intel and Apple Silicon Macs natively), extract and run.
-> - **Android**: Supports both **Root (LSPosed module)** and **No-Root (built-in patcher)** modes.
+> - **Android**: Supports both **Root (LSPosed module)** and **No-Root (built-in patcher)** modes; for on-device no-PC patching, see the standalone experimental tool [ACC Patch](https://github.com/Sagisawa/accMobile/releases) (`arm64-v8a`, fetches `*_Xposed_arm64.apk` from this repo).
 > - Detailed release notes and changelogs can be found in [CHANGELOG.md](CHANGELOG.md).
 
 ---
