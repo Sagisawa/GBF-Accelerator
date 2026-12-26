@@ -193,6 +193,10 @@ func isCAInstalled(sha1 string, caPath string) bool {
 	return checkTrustSettings(rootCAName)
 }
 
+func inspectCAInstall(sha1 string, caPath string) (bool, string) {
+	return isCAInstalled(sha1, caPath), ""
+}
+
 // detectCAStore cannot distinguish HKCU/HKLM on macOS (Keychain-based).
 func detectCAStore(sha1 string) string {
 	return ""

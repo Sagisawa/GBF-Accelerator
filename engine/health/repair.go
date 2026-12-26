@@ -620,7 +620,9 @@ func (r *Repairer) executeAction(ctx context.Context, code, action string) (bool
 		if r.certInstall != nil {
 			installFn = r.certInstall
 		}
-		if err := installFn(""); err != nil {
+		err := installFn("")
+		r.certMgr.InvalidateInstallCache()
+		if err != nil {
 			return false, fmt.Sprintf("安装 Root CA 证书失败: %v", err), err
 		}
 		return true, "Root CA 证书已安装并导入系统受信任存储", nil
@@ -639,7 +641,9 @@ func (r *Repairer) executeAction(ctx context.Context, code, action string) (bool
 		if r.certInstall != nil {
 			installFn = r.certInstall
 		}
-		if err := installFn(""); err != nil {
+		err := installFn("")
+		r.certMgr.InvalidateInstallCache()
+		if err != nil {
 			return false, fmt.Sprintf("Root CA 证书已重新生成，但导入系统存储失败: %v", err), err
 		}
 		return true, "Root CA 证书已重新生成并导入系统受信任存储", nil

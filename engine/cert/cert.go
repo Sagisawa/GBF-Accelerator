@@ -18,6 +18,16 @@ import (
 	"time"
 )
 
+type installCacheKey struct {
+	sha1   string
+	caPath string
+}
+
+type installStatus struct {
+	installed bool
+	store     string
+}
+
 type Manager struct {
 	mu            sync.RWMutex
 	caCert        *x509.Certificate
@@ -27,6 +37,7 @@ type Manager struct {
 	certCache     map[string]*tls.Certificate
 	baseTLSConfig *tls.Config
 	certsDir      string
+	installCache  ttlProbeCache[installCacheKey, installStatus]
 }
 
 
@@ -208,6 +219,7 @@ func (m *Manager) RegenerateCA() error {
 	m.caPEM = caPEM
 	m.certCache = make(map[string]*tls.Certificate)
 	m.initBaseTLSConfigLocked()
+	m.InvalidateInstallCache()
 	return nil
 }
 

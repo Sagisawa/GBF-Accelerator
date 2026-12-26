@@ -2533,10 +2533,9 @@ func (c *ControlServer) handleCertStatus(w http.ResponseWriter, req *http.Reques
 	sha1 := ""
 	store := ""
 	if c.certMgr != nil {
-		installed = c.certMgr.IsInstalled()
+		installed, store = c.certMgr.GetInstallStatus()
 		sha256 = c.certMgr.GetFingerprintSHA256()
 		sha1 = c.certMgr.GetFingerprintSHA1()
-		store = c.certMgr.GetInstallStore()
 	}
 	legacy := cert.CheckLegacyLeakedCAInstalled()
 

@@ -495,7 +495,7 @@ func (c *Checker) checkRootCA() (item HealthItem) {
 		}
 	}
 
-	installed := c.certMgr.IsInstalled()
+	installed, store := c.certMgr.GetInstallStatus()
 	fingerprint := c.certMgr.GetFingerprintSHA256()
 	caPEM := c.certMgr.GetCAPEM()
 
@@ -544,7 +544,7 @@ func (c *Checker) checkRootCA() (item HealthItem) {
 	details := map[string]interface{}{
 		"installed":   installed,
 		"fingerprint": fingerprint,
-		"store":       c.certMgr.GetInstallStore(),
+		"store":       store,
 	}
 	if c.managed.Load() {
 		details["managed"] = true

@@ -3,7 +3,10 @@ package cert
 import (
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCertFingerprint(t *testing.T) {
@@ -75,5 +78,106 @@ func TestDetectCAStoreInvalidInput(t *testing.T) {
 	// (avoid all-zeros: certutil treats it as a wildcard and enumerates).
 	if got := detectCAStore("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); got != "" {
 		t.Errorf("expected empty store for absent thumbprint, got %q", got)
+	}
+}
+
+func TestGetInstallStatusConcurrentAndInvalidation(t *testing.T) {
+	tempDir := t.TempDir()
+	mgr, err := NewManager(tempDir)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			installed, store := mgr.GetInstallStatus()
+			if installed || store != "" {
+				t.Errorf("expected fresh CA not installed, got installed=%v store=%q", installed, store)
+			}
+		}()
+	}
+	wg.Wait()
+
+	mgr.InvalidateInstallCache()
+	if installed, store := mgr.GetInstallStatus(); installed || store != "" {
+		t.Fatalf("expected fresh CA not installed after invalidation, got installed=%v store=%q", installed, store)
+	}
+
+	if err := mgr.RegenerateCA(); err != nil {
+		t.Fatalf("RegenerateCA failed: %v", err)
+	}
+	if installed, store := mgr.GetInstallStatus(); installed || store != "" {
+		t.Fatalf("expected regenerated CA not installed, got installed=%v store=%q", installed, store)
+	}
+}
+
+func TestTTLProbeCacheCoalescingAndInFlightInvalidation(t *testing.T) {
+	var cache ttlProbeCache[string, int]
+	var probeCalls atomic.Int32
+
+	// 1. Concurrent callers for the same key coalesce into a single probe and cache hits.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]int, 6)
+	for i := 0; i < len(results); i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[idx] = cache.Get("k1", time.Minute, func() int {
+				if probeCalls.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return 42
+			})
+		}()
+	}
+	<-started
+	close(release)
+	wg.Wait()
+
+	if got := probeCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced probe call, got %d", got)
+	}
+	for i, v := range results {
+		if v != 42 {
+			t.Fatalf("caller %d got %d, want 42", i, v)
+		}
+	}
+
+	// 2. Key change bypasses stale entry.
+	if got := cache.Get("k2", time.Minute, func() int {
+		probeCalls.Add(1)
+		return 99
+	}); got != 99 {
+		t.Fatalf("key change got %d, want 99", got)
+	}
+
+	// 3. Invalidate while a probe is in flight must prevent writing back the stale snapshot.
+	cache.Invalidate()
+	inFlightStarted := make(chan struct{})
+	inFlightRelease := make(chan struct{})
+	done := make(chan int, 1)
+	go func() {
+		done <- cache.Get("k3", time.Minute, func() int {
+			close(inFlightStarted)
+			<-inFlightRelease
+			return 100
+		})
+	}()
+	<-inFlightStarted
+	cache.Invalidate()
+	close(inFlightRelease)
+	if got := <-done; got != 100 {
+		t.Fatalf("in-flight caller got %d, want 100", got)
+	}
+	// Next call must re-probe rather than reading 100 from cache.
+	if got := cache.Get("k3", time.Minute, func() int { return 200 }); got != 200 {
+		t.Fatalf("post-invalidation caller got %d, want 200", got)
 	}
 }

@@ -8,6 +8,10 @@ import (
 	"runtime"
 )
 
+func inspectCAInstall(sha1 string, caPath string) (bool, string) {
+	return isCAInstalled(sha1, caPath), ""
+}
+
 func isCAInstalled(sha1 string, _ string) bool {
 	return false
 }
