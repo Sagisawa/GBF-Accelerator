@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 )
@@ -123,11 +124,15 @@ func TestConsoleStaleHandleAndLaunchFailure(t *testing.T) {
 	}
 }
 
+func launcherOnly(pid uint32) map[uint32]struct{} {
+	return map[uint32]struct{}{pid: {}}
+}
+
 func TestConsoleLauncherExit(t *testing.T) {
-	done := make(chan struct{})
-	close(done)
+	done := make(chan error, 1)
+	done <- os.ErrInvalid
 	start := time.Now()
-	waitForConsole(17, done, func() uint32 { return 0 }, func(uint32, uint32) bool {
+	waitForConsole(17, done, func() uint32 { return 0 }, launcherOnly, func(map[uint32]struct{}, uint32) bool {
 		t.Fatal("scanned after launcher exited without a profile owner")
 		return true
 	})
@@ -135,17 +140,21 @@ func TestConsoleLauncherExit(t *testing.T) {
 		t.Fatal("waited for discovery timeout")
 	}
 
-	done = make(chan struct{})
+	done = make(chan error, 1)
 	var owner uint32
 	scans := 0
-	waitForConsole(17, done, func() uint32 { return owner }, func(root, profilePID uint32) bool {
+	waitForConsole(17, done, func() uint32 { return owner }, launcherOnly, func(tree map[uint32]struct{}, profilePID uint32) bool {
+		var root uint32
+		for id := range tree {
+			root = id
+		}
 		scans++
 		if scans == 1 {
 			if root != 17 || profilePID != 0 {
 				t.Fatal("unexpected initial process")
 			}
 			owner = 23
-			close(done)
+			done <- nil
 			return false
 		}
 		if root != 0 || profilePID != 23 {
@@ -156,6 +165,117 @@ func TestConsoleLauncherExit(t *testing.T) {
 	if scans != 2 {
 		t.Fatalf("got %d discovery passes", scans)
 	}
+}
+
+func TestConsoleRelaunchTree(t *testing.T) {
+	tree := launcherOnly(17)
+	expandProcessTree(tree, []processLink{{31, 23}, {41, 40}, {23, 17}, {40, 41}})
+	if len(tree) != 3 {
+		t.Fatalf("unexpected tree %v", tree)
+	}
+	for _, pid := range []uint32{17, 23, 31} {
+		if _, ok := tree[pid]; !ok {
+			t.Fatalf("missing process %d in %v", pid, tree)
+		}
+	}
+}
+
+func TestConsoleRelaunchChild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		done <- nil
+		start := time.Now()
+		snapshot := func(root uint32) map[uint32]struct{} {
+			if root != 17 {
+				t.Fatalf("lost original root %d", root)
+			}
+			tree := launcherOnly(root)
+			if time.Since(start) >= 150*time.Millisecond {
+				tree[23] = struct{}{}
+			}
+			return tree
+		}
+		found := false
+		waitForConsole(17, done, func() uint32 { return 0 }, snapshot, func(tree map[uint32]struct{}, _ uint32) bool {
+			if _, ok := tree[23]; !ok || len(tree) != 1 {
+				t.Fatalf("expected only the live child, got %v", tree)
+			}
+			// A live child may need longer than the initial grace period.
+			found = time.Since(start) > consoleRelaunchGrace
+			return found
+		})
+		if !found {
+			t.Fatal("abandoned the replacement process")
+		}
+	})
+}
+
+func TestConsoleFailedLauncherWithLiveChild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		done <- os.ErrInvalid
+		snapshot := func(root uint32) map[uint32]struct{} {
+			return map[uint32]struct{}{root: {}, 23: {}}
+		}
+		start := time.Now()
+		scanned := false
+		waitForConsole(17, done, func() uint32 { return 0 }, snapshot, func(tree map[uint32]struct{}, _ uint32) bool {
+			if _, ok := tree[23]; !ok || len(tree) != 1 {
+				t.Fatalf("lost live child after launcher failure: %v", tree)
+			}
+			scanned = true
+			return false // A live process may never publish a console.
+		})
+		if !scanned || time.Since(start) != 6*time.Second {
+			t.Fatalf("scanned %v, elapsed %v", scanned, time.Since(start))
+		}
+	})
+}
+
+func TestConsoleDelayedProfileOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		done <- nil
+		start := time.Now()
+		owner := func() uint32 {
+			if time.Since(start) < 300*time.Millisecond {
+				return 0
+			}
+			return 23
+		}
+		scans := 0
+		snapshot := func(root uint32) map[uint32]struct{} {
+			if scans > 0 {
+				t.Fatal("scanned launcher tree after delegation")
+			}
+			return launcherOnly(root)
+		}
+		waitForConsole(17, done, owner, snapshot, func(tree map[uint32]struct{}, profilePID uint32) bool {
+			if len(tree) != 0 || profilePID != 23 {
+				t.Fatalf("unexpected owners %v / %d", tree, profilePID)
+			}
+			scans++
+			return scans == 2
+		})
+		if scans != 2 {
+			t.Fatalf("missed delayed profile owner, scans %d", scans)
+		}
+	})
+}
+
+func TestConsoleRelaunchTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan error, 1)
+		done <- nil
+		start := time.Now()
+		waitForConsole(17, done, func() uint32 { return 0 }, launcherOnly, func(map[uint32]struct{}, uint32) bool {
+			t.Fatal("enumerated windows without a candidate process")
+			return false
+		})
+		if elapsed := time.Since(start); elapsed < time.Second || elapsed > 1500*time.Millisecond {
+			t.Fatalf("unexpected relaunch grace %v", elapsed)
+		}
+	})
 }
 
 func TestConsoleSearchFiltersBeforeSelection(t *testing.T) {

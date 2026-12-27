@@ -82,8 +82,9 @@ func (w *consoleWindowState) open(url string, width, height int, maximized bool,
 		return ops.fallback(url)
 	}
 	pid = uint32(cmd.Process.Pid)
-	done := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(done) }()
+	// The browser may outlive window discovery. Never block its waiter.
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
 	go w.restoreAppWindowGeometry(pid, profile, before, done, width, height, maximized)
 	return nil
 }
@@ -94,31 +95,50 @@ func (w *consoleWindowState) finish(hwnd uintptr, pid uint32) {
 	w.mu.Unlock()
 }
 
-// A short-lived launcher may delegate to a profile browser outside its
-// process tree. Recheck the owner on every pass, including after Wait.
-func waitForConsole(pid uint32, done <-chan struct{}, owner func() uint32, scan func(root, profilePID uint32) bool) {
+// Edge may exit successfully before its replacement registers the profile.
+// This grace period is inside the overall discovery timeout.
+const consoleRelaunchGrace = 1200 * time.Millisecond
+
+func waitForConsole(pid uint32, done <-chan error, owner func() uint32,
+	snapshot func(uint32) map[uint32]struct{}, scan func(map[uint32]struct{}, uint32) bool) {
 	timeout := time.NewTimer(6 * time.Second)
 	defer timeout.Stop()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
+
+	var graceUntil time.Time
+	delegated := false
 	for {
 		select {
-		case <-done:
-			pid, done = 0, nil
+		case err := <-done:
+			done = nil
+			if err == nil {
+				graceUntil = time.Now().Add(consoleRelaunchGrace)
+			}
 		default:
 		}
+
 		profilePID := owner()
-		if pid == 0 && profilePID == 0 {
+		var tree map[uint32]struct{}
+		if !delegated || profilePID == 0 {
+			tree = snapshot(pid)
+			if done == nil {
+				// Keep the old PID as the ancestry root, never as a window owner.
+				delete(tree, pid)
+				delegated = len(tree) == 0 && profilePID != 0
+			}
+		}
+		if len(tree) != 0 || profilePID != 0 {
+			if scan(tree, profilePID) {
+				return
+			}
+		} else if done == nil && !time.Now().Before(graceUntil) {
 			return
 		}
-		if scan(pid, profilePID) {
-			return
-		}
+
 		select {
 		case <-timeout.C:
 			return
-		case <-done:
-			pid, done = 0, nil
 		case <-tick.C:
 		}
 	}

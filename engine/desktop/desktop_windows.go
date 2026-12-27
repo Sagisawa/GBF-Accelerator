@@ -308,6 +308,8 @@ func buildAppWindowArgs(appURL, userDataDir string, width, height int, maximized
 	return append(args, fmt.Sprintf("--window-size=%d,%d", width, height))
 }
 
+type processLink struct{ pid, parent uint32 }
+
 // findProcessTreePIDs returns all process IDs belonging to the process tree rooted at rootPID.
 // Chromium uses a multi-process architecture where the main browser window might be created
 // by a child process of the launcher.
@@ -327,15 +329,30 @@ func findProcessTreePIDs(rootPID uint32) map[uint32]struct{} {
 	if err := syscall.Process32First(snapshot, &entry); err != nil {
 		return tree
 	}
+	var links []processLink
 	for {
-		if _, ok := tree[entry.ParentProcessID]; ok {
-			tree[entry.ProcessID] = struct{}{}
-		}
+		links = append(links, processLink{entry.ProcessID, entry.ParentProcessID})
 		if err := syscall.Process32Next(snapshot, &entry); err != nil {
 			break
 		}
 	}
+	expandProcessTree(tree, links)
 	return tree
+}
+
+// Toolhelp does not guarantee that a parent precedes its children.
+func expandProcessTree(tree map[uint32]struct{}, links []processLink) {
+	for {
+		n := len(tree)
+		for _, link := range links {
+			if _, ok := tree[link.parent]; ok {
+				tree[link.pid] = struct{}{}
+			}
+		}
+		if len(tree) == n {
+			return
+		}
+	}
 }
 
 type consoleSearch struct {
@@ -473,7 +490,7 @@ func applyWindowGeometry(hwnd uintptr, width, height int, maximized bool) bool {
 	return true
 }
 
-func (w *consoleWindowState) restoreAppWindowGeometry(pid uint32, profile string, before []uintptr, done <-chan struct{}, width, height int, maximized bool) {
+func (w *consoleWindowState) restoreAppWindowGeometry(pid uint32, profile string, before []uintptr, done <-chan error, width, height int, maximized bool) {
 	var hwnd uintptr
 	var owner uint32
 	defer func() { w.finish(hwnd, owner) }()
@@ -488,10 +505,9 @@ func (w *consoleWindowState) restoreAppWindowGeometry(pid uint32, profile string
 		}
 	}
 
-	waitForConsole(pid, done, func() uint32 { return profileBrowserPID(profile) }, func(root, profilePID uint32) bool {
-		tree := make(map[uint32]struct{})
-		if root != 0 {
-			tree = findProcessTreePIDs(root)
+	scan := func(tree map[uint32]struct{}, profilePID uint32) bool {
+		if tree == nil {
+			tree = make(map[uint32]struct{})
 		}
 		if profilePID != 0 {
 			tree[profilePID] = struct{}{}
@@ -504,9 +520,13 @@ func (w *consoleWindowState) restoreAppWindowGeometry(pid uint32, profile string
 		if _, ok := tree[candidatePID]; !ok || !isConsoleWindow(candidate, candidatePID) {
 			return false
 		}
+		if !applyWindowGeometry(candidate, width, height, maximized) || !isConsoleWindow(candidate, candidatePID) {
+			return false
+		}
 		hwnd, owner = candidate, candidatePID
-		return applyWindowGeometry(hwnd, width, height, maximized)
-	})
+		return true
+	}
+	waitForConsole(pid, done, func() uint32 { return profileBrowserPID(profile) }, findProcessTreePIDs, scan)
 }
 
 func absInt32(v int32) int32 {
