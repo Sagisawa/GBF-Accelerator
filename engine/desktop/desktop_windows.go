@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -86,12 +87,10 @@ var (
 	enumExplorerMu      sync.Mutex
 	enumExplorerCurrent map[uintptr]struct{}
 
-	findAppWinOnce     sync.Once
-	findAppWinCB       uintptr
-	findAppWinMu       sync.Mutex
-	findAppWinTree     map[uint32]struct{}
-	findAppWinBest     uintptr
-	findAppWinBestArea int64
+	findAppWinOnce sync.Once
+	findAppWinCB   uintptr
+	findAppWinMu   sync.Mutex
+	findAppWinTree *consoleSearch
 )
 
 func enumExplorerWindowsProc(hwnd uintptr, _ uintptr) uintptr {
@@ -309,6 +308,8 @@ func buildAppWindowArgs(appURL, userDataDir string, width, height int, maximized
 	return append(args, fmt.Sprintf("--window-size=%d,%d", width, height))
 }
 
+type processLink struct{ pid, parent uint32 }
+
 // findProcessTreePIDs returns all process IDs belonging to the process tree rooted at rootPID.
 // Chromium uses a multi-process architecture where the main browser window might be created
 // by a child process of the launcher.
@@ -328,85 +329,66 @@ func findProcessTreePIDs(rootPID uint32) map[uint32]struct{} {
 	if err := syscall.Process32First(snapshot, &entry); err != nil {
 		return tree
 	}
+	var links []processLink
 	for {
-		if _, ok := tree[entry.ParentProcessID]; ok {
-			tree[entry.ProcessID] = struct{}{}
-		}
+		links = append(links, processLink{entry.ProcessID, entry.ParentProcessID})
 		if err := syscall.Process32Next(snapshot, &entry); err != nil {
 			break
 		}
 	}
+	expandProcessTree(tree, links)
 	return tree
 }
 
+// Toolhelp does not guarantee that a parent precedes its children.
+func expandProcessTree(tree map[uint32]struct{}, links []processLink) {
+	for {
+		n := len(tree)
+		for _, link := range links {
+			if _, ok := tree[link.parent]; ok {
+				tree[link.pid] = struct{}{}
+			}
+		}
+		if len(tree) == n {
+			return
+		}
+	}
+}
+
+type consoleSearch struct {
+	tree    map[uint32]struct{}
+	before  []uintptr
+	windows []uintptr
+}
+
+func (s *consoleSearch) consider(hwnd uintptr, pid uint32, match func(uintptr, uint32) bool) {
+	if _, ok := s.tree[pid]; ok && !slices.Contains(s.before, hwnd) && match(hwnd, pid) {
+		s.windows = append(s.windows, hwnd)
+	}
+}
+
 func findAppWindowInTreeProc(hwnd uintptr, _ uintptr) uintptr {
-	if len(findAppWinTree) == 0 {
-		return 1
-	}
-
-	var windowPID uint32
-	getWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&windowPID)))
-	if _, ok := findAppWinTree[windowPID]; !ok {
-		return 1
-	}
-
-	visible, _, _ := isWindowVisible.Call(hwnd)
-	if visible == 0 {
-		return 1
-	}
-
-	var classBuf [64]uint16
-	ret, _, _ := getClassNameW.Call(
-		hwnd,
-		uintptr(unsafe.Pointer(&classBuf[0])),
-		uintptr(len(classBuf)),
-	)
-	if ret == 0 || syscall.UTF16ToString(classBuf[:ret]) != "Chrome_WidgetWin_1" {
-		return 1
-	}
-
-	var r rect
-	if v, _, _ := getWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); v == 0 {
-		return 1
-	}
-	w := int64(r.right - r.left)
-	h := int64(r.bottom - r.top)
-	// Filter out auxiliary / IME / small indicator windows (e.g. 50x50)
-	if w <= 200 || h <= 200 {
-		return 1
-	}
-
-	area := w * h
-	if area > findAppWinBestArea {
-		findAppWinBest = hwnd
-		findAppWinBestArea = area
-	}
+	findAppWinTree.consider(hwnd, windowPID(hwnd), isConsoleWindow)
 	return 1
 }
 
-// findAppWindowInTree locates the primary Chrome_WidgetWin_1 window belonging to any PID in the process tree.
-func findAppWindowInTree(tree map[uint32]struct{}) uintptr {
-	if len(tree) == 0 {
-		return 0
-	}
-
-	findAppWinOnce.Do(func() {
-		findAppWinCB = syscall.NewCallback(findAppWindowInTreeProc)
-	})
-
+// Filter by title during enumeration. A larger log or DevTools window
+// must not hide the actual console. Reuse one callback for all snapshots.
+func enumerateConsoles(tree map[uint32]struct{}, before []uintptr) []uintptr {
+	findAppWinOnce.Do(func() { findAppWinCB = syscall.NewCallback(findAppWindowInTreeProc) })
+	search := &consoleSearch{tree: tree, before: before}
 	findAppWinMu.Lock()
-	findAppWinTree = tree
-	findAppWinBest = 0
-	findAppWinBestArea = 0
-	defer func() {
-		findAppWinTree = nil
-		findAppWinBest = 0
-		findAppWinBestArea = 0
-		findAppWinMu.Unlock()
-	}()
+	findAppWinTree = search
+	defer func() { findAppWinTree = nil; findAppWinMu.Unlock() }()
+	enumWindows.Call(findAppWinCB, 0)
+	return search.windows
+}
 
-	_, _, _ = enumWindows.Call(findAppWinCB, 0)
-	return findAppWinBest
+func findAppWindowInTree(tree map[uint32]struct{}, before ...uintptr) uintptr {
+	if windows := enumerateConsoles(tree, before); len(windows) > 0 {
+		return windows[0]
+	}
+	return 0
 }
 
 // applyWindowGeometry applies the persisted size or maximized state to the window HWND
@@ -508,10 +490,10 @@ func applyWindowGeometry(hwnd uintptr, width, height int, maximized bool) bool {
 	return true
 }
 
-func restoreAppWindowGeometry(pid uint32, width, height int, maximized bool) {
-	if pid == 0 {
-		return
-	}
+func (w *consoleWindowState) restoreAppWindowGeometry(pid uint32, profile string, before []uintptr, done <-chan error, width, height int, maximized bool) {
+	var hwnd uintptr
+	var owner uint32
+	defer func() { w.finish(hwnd, owner) }()
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -523,20 +505,28 @@ func restoreAppWindowGeometry(pid uint32, width, height int, maximized bool) {
 		}
 	}
 
-	deadline := time.Now().Add(6 * time.Second)
-	for {
-		tree := findProcessTreePIDs(pid)
-		hwnd := findAppWindowInTree(tree)
-		if hwnd != 0 {
-			if applyWindowGeometry(hwnd, width, height, maximized) {
-				return
-			}
+	scan := func(tree map[uint32]struct{}, profilePID uint32) bool {
+		if tree == nil {
+			tree = make(map[uint32]struct{})
 		}
-		if time.Now().After(deadline) {
-			return
+		if profilePID != 0 {
+			tree[profilePID] = struct{}{}
 		}
-		time.Sleep(50 * time.Millisecond)
+		candidate := findAppWindowInTree(tree, before...)
+		if candidate == 0 {
+			return false
+		}
+		candidatePID := windowPID(candidate)
+		if _, ok := tree[candidatePID]; !ok || !isConsoleWindow(candidate, candidatePID) {
+			return false
+		}
+		if !applyWindowGeometry(candidate, width, height, maximized) || !isConsoleWindow(candidate, candidatePID) {
+			return false
+		}
+		hwnd, owner = candidate, candidatePID
+		return true
 	}
+	waitForConsole(pid, done, func() uint32 { return profileBrowserPID(profile) }, findProcessTreePIDs, scan)
 }
 
 func absInt32(v int32) int32 {
@@ -554,27 +544,7 @@ func openAppWindow(url string) error {
 
 // openAppWindowWithGeometry launches the standalone App window using persisted geometry.
 func openAppWindowWithGeometry(url string, width, height int, maximized bool) error {
-	appURL := prepareAppURL(url)
-
-	browserPath := findAppBrowserWindows()
-	if browserPath != "" {
-		userDataDir, err := appModeUserDataDir()
-		if err != nil {
-			return fmt.Errorf("failed to create standalone browser profile: %w", err)
-		}
-		args := buildAppWindowArgs(appURL, userDataDir, width, height, maximized)
-		cmd := exec.Command(browserPath, args...)
-		if err := cmd.Start(); err == nil {
-			pid := uint32(cmd.Process.Pid)
-			go func() {
-				_ = cmd.Wait()
-			}()
-			go restoreAppWindowGeometry(pid, width, height, maximized)
-			return nil
-		}
-	}
-
-	return OpenBrowser(url)
+	return consoleWindow.open(url, width, height, maximized, nativeConsoleOps())
 }
 
 // findAppBrowserWindows searches standard install locations, system registry, and PATH for Edge, Chrome, or Brave.
