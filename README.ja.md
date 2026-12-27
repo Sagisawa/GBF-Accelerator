@@ -21,7 +21,7 @@ GBF-Accelerator は、ローカルの RAM / SSD 階層化キャッシュと HTTP
 > - **Android**: 環境に合わせて 3 通りから選択：
 >   - Root あり：`GBF_Accelerator_v2.6.2_Xposed_arm64.apk` を導入して LSPosed で有効化；
 >   - 非 Root・PC あり：デスクトップ版内蔵の「Android ブラウザ非 Root パッチャー」を使用；
->   - 非 Root・PC なし（実験版）：独立ツール [ACC Patch](https://github.com/Sagisawa/accMobile/releases) で端末内パッチ（`arm64-v8a`、本リポジトリの `*_Xposed_arm64.apk` を自動取得）。
+>   - 非 Root・PC なし（実験版）：独立ツール [ACC Patch](https://github.com/Sagisawa/ACC-Patch/releases) で端末内パッチ（`arm64-v8a`、本リポジトリの `*_Xposed_arm64.apk` を自動取得）。
 > - バージョン別の変更履歴は [CHANGELOG.md](CHANGELOG.md) をご覧ください。
 
 ---

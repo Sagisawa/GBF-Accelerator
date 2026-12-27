@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	AccPatchRepo           = "Sagisawa/accMobile"
+	AccPatchRepo           = "Sagisawa/ACC-Patch"
 	AccPatchPackageName    = "com.sagisawa.accmobile"
 	AccPatchReleasesAPI    = "https://api.github.com/repos/" + AccPatchRepo + "/releases?per_page=10"
 	AccPatchDownloadPrefix = "https://github.com/" + AccPatchRepo + "/releases/download/"

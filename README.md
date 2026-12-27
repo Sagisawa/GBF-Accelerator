@@ -21,7 +21,7 @@
 > - **Android**：按设备条件三选一：
 >   - 有 Root：安装 `GBF_Accelerator_v2.6.2_Xposed_arm64.apk` 并在 LSPosed 中启用；
 >   - 无 Root、有电脑：使用桌面端内置的「Android 浏览器免 Root 全内置补丁」制作；
->   - 无 Root、无电脑（实验版）：使用独立工具 [ACC Patch](https://github.com/Sagisawa/accMobile/releases) 在手机本地修补（`arm64-v8a`，自动拉取主仓库 `*_Xposed_arm64.apk`）。
+>   - 无 Root、无电脑（实验版）：使用独立工具 [ACC Patch](https://github.com/Sagisawa/ACC-Patch/releases) 在手机本地修补（`arm64-v8a`，自动拉取主仓库 `*_Xposed_arm64.apk`）。
 > - 各版本详细更新日志与改动说明请参阅 [CHANGELOG.md](CHANGELOG.md)。
 
 ---

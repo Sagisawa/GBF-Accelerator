@@ -1,6 +1,6 @@
 # GBF-ACC SkyLeap Xposed 模块 (第一阶段 PoC)
 
-> 免 PC 手机端本地修补（实验版）：如需脱离电脑在 Android 手机上直接将本模块注入浏览器（`arm64-v8a`、系统原生 WebView），可前往独立仓库下载 [ACC Patch](https://github.com/Sagisawa/accMobile/releases)（自动获取主仓库最新 `*_Xposed_arm64.apk`）。
+> 免 PC 手机端本地修补（实验版）：如需脱离电脑在 Android 手机上直接将本模块注入浏览器（`arm64-v8a`、系统原生 WebView），可前往独立仓库下载 [ACC Patch](https://github.com/Sagisawa/ACC-Patch/releases)（自动获取主仓库最新 `*_Xposed_arm64.apk`）。
 
 本项目是 GBF-Accelerator 的最小 Xposed / LSPosed 验证模块，基于 **libxposed Modern API (API 100+)** 与原生 Kotlin 构建，专门用于验证：
 **LSPosed → GBF-ACC Xposed 模块 → SkyLeap (com.dena.skyleap)** 的注入链路。

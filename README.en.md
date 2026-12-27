@@ -20,7 +20,7 @@ GBF-Accelerator caches static game assets (character portraits, audio, battle an
 > - **Android**: Choose one based on your setup:
 >   - Rooted: install `GBF_Accelerator_v2.6.2_Xposed_arm64.apk` and enable it in LSPosed;
 >   - No-Root with PC: use the desktop app's built-in Android browser patcher;
->   - No-Root, no PC (experimental): use the standalone [ACC Patch](https://github.com/Sagisawa/accMobile/releases) on-device patcher (`arm64-v8a`, fetches `*_Xposed_arm64.apk` from this repo).
+>   - No-Root, no PC (experimental): use the standalone [ACC Patch](https://github.com/Sagisawa/ACC-Patch/releases) on-device patcher (`arm64-v8a`, fetches `*_Xposed_arm64.apk` from this repo).
 > - Detailed release notes and changelogs can be found in [CHANGELOG.md](CHANGELOG.md).
 
 ---

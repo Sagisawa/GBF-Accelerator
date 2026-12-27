@@ -122,7 +122,7 @@ func TestResolveLatestAccPatchReleaseSelectsPreReleaseAndValidates(t *testing.T)
 				"assets": []map[string]interface{}{
 					{
 						"name":                 "ACC_Patch_v0.2.0_arm64.apk",
-						"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/v0.2.0/ACC_Patch_v0.2.0_arm64.apk",
+						"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/v0.2.0/ACC_Patch_v0.2.0_arm64.apk",
 						"digest":               "sha256:" + validSha,
 						"size":                 2048,
 					},
@@ -134,7 +134,7 @@ func TestResolveLatestAccPatchReleaseSelectsPreReleaseAndValidates(t *testing.T)
 				"assets": []map[string]interface{}{
 					{
 						"name":                 "ACC_Patch_v0.1.0_arm64.apk",
-						"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
+						"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
 						"digest":               "sha256:" + validSha,
 						"size":                 28331609,
 					},
@@ -180,7 +180,7 @@ func TestResolveLatestAccPatchReleaseRejectsInvalidMetadata(t *testing.T) {
 					"assets": []map[string]interface{}{
 						{
 							"name":                 "ACC_Patch_v0.1.0_arm64.apk",
-							"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
+							"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
 							"digest":               "",
 						},
 					},
@@ -196,7 +196,7 @@ func TestResolveLatestAccPatchReleaseRejectsInvalidMetadata(t *testing.T) {
 					"assets": []map[string]interface{}{
 						{
 							"name":                 "ACC_Patch_v0.1.0_arm64.apk",
-							"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
+							"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
 							"digest":               "sha256:not-valid-hex",
 						},
 					},
@@ -212,7 +212,7 @@ func TestResolveLatestAccPatchReleaseRejectsInvalidMetadata(t *testing.T) {
 					"assets": []map[string]interface{}{
 						{
 							"name":                 "ACC_Patch_v0.1.0_arm64.apk",
-							"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
+							"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
 							"digest":               "sha256:" + strings.Repeat("a", 64),
 							"size":                 maxAccPatchApkBytes + 1,
 						},
@@ -245,7 +245,7 @@ func TestResolveLatestAccPatchReleaseRejectsInvalidMetadata(t *testing.T) {
 					"assets": []map[string]interface{}{
 						{
 							"name":                 "ACC_Patch_v0.1.0_arm64.apk",
-							"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
+							"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
 							"digest":               "sha256:" + strings.Repeat("c", 64),
 						},
 					},
@@ -261,7 +261,7 @@ func TestResolveLatestAccPatchReleaseRejectsInvalidMetadata(t *testing.T) {
 					"assets": []map[string]interface{}{
 						{
 							"name":                 "ACC_Patch_v0.1.0_arm64.apk",
-							"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/-v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
+							"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/-v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
 							"digest":               "sha256:" + strings.Repeat("d", 64),
 						},
 					},
@@ -305,7 +305,7 @@ func TestResolveLatestAccPatchReleaseTTLCacheAndETag304(t *testing.T) {
 					"assets": []map[string]interface{}{
 						{
 							"name":                 "ACC_Patch_v0.1.0_arm64.apk",
-							"browser_download_url": "https://github.com/Sagisawa/accMobile/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
+							"browser_download_url": "https://github.com/Sagisawa/ACC-Patch/releases/download/v0.1.0/ACC_Patch_v0.1.0_arm64.apk",
 							"digest":               "sha256:" + validSha,
 							"size":                 2048,
 						},
@@ -364,7 +364,7 @@ func TestIsAllowedAccPatchRedirectURL(t *testing.T) {
 		allow    bool
 	}{
 		{"https://objects.githubusercontent.com/github-production-release-asset/foo", AccPatchDownloadPrefix, false, true},
-		{"https://github.com/Sagisawa/accMobile/releases/download/v0.1.0/a.apk", AccPatchDownloadPrefix, false, true},
+		{"https://github.com/Sagisawa/ACC-Patch/releases/download/v0.1.0/a.apk", AccPatchDownloadPrefix, false, true},
 		{"https://api.github.com/repositories/123/releases", AccPatchDownloadPrefix, true, true},
 		{"https://api.github.com/repositories/123/releases", AccPatchDownloadPrefix, false, false},
 		{"http://api.github.com/repositories/123/releases", AccPatchDownloadPrefix, true, false},

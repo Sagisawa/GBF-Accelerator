@@ -70,7 +70,7 @@ interface AndroidPatchPanelProps {
   onOpenMobileMenu?: () => void
 }
 
-const ACC_PATCH_RELEASES_URL = 'https://github.com/Sagisawa/accMobile/releases'
+const ACC_PATCH_RELEASES_URL = 'https://github.com/Sagisawa/ACC-Patch/releases'
 
 const isPermissionErrorText = (msg?: string): boolean => {
   if (!msg) return false
