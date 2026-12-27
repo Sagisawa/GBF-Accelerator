@@ -555,27 +555,75 @@ func isPrivateRFC1918(ip net.IP) bool {
 	return false
 }
 
-func GetLANIP() string {
+const lanIPCacheTTL = 10 * time.Second
+
+type cachedNetworkAddrs struct {
+	lanIP     string
+	localIPs  []net.IP
+	expiresAt time.Time
+}
+
+var (
+	netAddrCache   atomic.Pointer[cachedNetworkAddrs]
+	netAddrCacheMu sync.Mutex
+)
+
+// ResetLANIPCache clears the cached LAN and local interface IP snapshot so the
+// next lookup re-enumerates OS network interfaces immediately.
+func ResetLANIPCache() {
+	netAddrCache.Store(nil)
+}
+
+func loadNetworkAddrs() *cachedNetworkAddrs {
+	now := time.Now()
+	if cur := netAddrCache.Load(); cur != nil && now.Before(cur.expiresAt) {
+		return cur
+	}
+
+	netAddrCacheMu.Lock()
+	defer netAddrCacheMu.Unlock()
+
+	now = time.Now()
+	if cur := netAddrCache.Load(); cur != nil && now.Before(cur.expiresAt) {
+		return cur
+	}
+
+	lanIP, localIPs := detectNetworkAddrs()
+	next := &cachedNetworkAddrs{
+		lanIP:     lanIP,
+		localIPs:  localIPs,
+		expiresAt: time.Now().Add(lanIPCacheTTL),
+	}
+	netAddrCache.Store(next)
+	return next
+}
+
+func detectNetworkAddrs() (string, []net.IP) {
+	var lanIP string
+	var fallbackIP string
+	var localIPs []net.IP
+
 	// 1. Prefer enumerating active, non-virtual physical interfaces
 	if ifaces, err := net.Interfaces(); err == nil {
-		var fallbackIP string
 		for _, iface := range ifaces {
-			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-				continue
-			}
-			nameLower := strings.ToLower(iface.Name)
-			// Skip known TUN/TAP/virtual interfaces (e.g. Clash, Mihomo, WinTun, Tailscale, ZeroTier, Docker)
-			if strings.Contains(nameLower, "tun") || strings.Contains(nameLower, "tap") ||
-				strings.Contains(nameLower, "wintun") || strings.Contains(nameLower, "mihomo") ||
-				strings.Contains(nameLower, "clash") || strings.Contains(nameLower, "tailscale") ||
-				strings.Contains(nameLower, "zerotier") || strings.Contains(nameLower, "docker") ||
-				strings.Contains(nameLower, "vethernet") {
-				continue
-			}
 			addrs, err := iface.Addrs()
 			if err != nil {
 				continue
 			}
+
+			eligibleForLAN := iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0
+			if eligibleForLAN {
+				nameLower := strings.ToLower(iface.Name)
+				// Skip known TUN/TAP/virtual interfaces (e.g. Clash, Mihomo, WinTun, Tailscale, ZeroTier, Docker)
+				if strings.Contains(nameLower, "tun") || strings.Contains(nameLower, "tap") ||
+					strings.Contains(nameLower, "wintun") || strings.Contains(nameLower, "mihomo") ||
+					strings.Contains(nameLower, "clash") || strings.Contains(nameLower, "tailscale") ||
+					strings.Contains(nameLower, "zerotier") || strings.Contains(nameLower, "docker") ||
+					strings.Contains(nameLower, "vethernet") {
+					eligibleForLAN = false
+				}
+			}
+
 			for _, addr := range addrs {
 				var ip net.IP
 				switch v := addr.(type) {
@@ -584,36 +632,63 @@ func GetLANIP() string {
 				case *net.IPAddr:
 					ip = v.IP
 				}
-				if ip == nil || ip.IsLoopback() || ip.To4() == nil {
+				if ip == nil {
+					continue
+				}
+				localIPs = append(localIPs, ip)
+
+				if !eligibleForLAN || lanIP != "" || ip.IsLoopback() || ip.To4() == nil {
 					continue
 				}
 				ip4 := ip.To4()
 				if isPrivateRFC1918(ip4) {
-					return ip4.String()
+					lanIP = ip4.String()
+					continue
 				}
 				if fallbackIP == "" && !ip4.IsLinkLocalUnicast() && !strings.HasPrefix(ip4.String(), "198.18.") && !strings.HasPrefix(ip4.String(), "198.19.") {
 					fallbackIP = ip4.String()
 				}
 			}
 		}
-		if fallbackIP != "" {
-			return fallbackIP
+		if lanIP == "" && fallbackIP != "" {
+			lanIP = fallbackIP
 		}
+	}
+
+	if lanIP != "" {
+		return lanIP, localIPs
 	}
 
 	// 2. Fallback to UDP routing socket
 	conn, err := net.Dial("udp", "8.8.8.8:80")
 	if err != nil {
-		return ""
+		return "", localIPs
 	}
 	defer conn.Close()
 	localAddr := conn.LocalAddr().(*net.UDPAddr)
 	ipStr := localAddr.IP.String()
 	// Disallow virtual benchmark / fake-IP subnet (RFC 2544, 198.18.0.0/15)
 	if strings.HasPrefix(ipStr, "198.18.") || strings.HasPrefix(ipStr, "198.19.") {
-		return ""
+		return "", localIPs
 	}
-	return ipStr
+	return ipStr, localIPs
+}
+
+func GetLANIP() string {
+	return loadNetworkAddrs().lanIP
+}
+
+// IsLocalInterfaceIP reports whether ip matches any cached local OS interface address.
+func IsLocalInterfaceIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	for _, ifIP := range loadNetworkAddrs().localIPs {
+		if ifIP != nil && ifIP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetBaseDir returns the base directory for writable user data (config.json, certs, cache).

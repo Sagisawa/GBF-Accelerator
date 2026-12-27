@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -38,45 +39,67 @@ func IsPortOpen(host string, port int, timeout time.Duration) bool {
 	return true
 }
 
-// DetectUpstreamProxies returns every reachable local proxy candidate as a list of (url, display name).
+func probeUpstreamCandidate(host string, port int, name string, timeout time.Duration) (ProxyCandidate, bool) {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", host, port), timeout)
+	if err != nil {
+		return ProxyCandidate{}, false
+	}
+	defer conn.Close()
+
+	scheme := "http"
+	if port != 8099 && port != 7890 && port != 7897 && port != 7891 && port != 8123 {
+		// v2rayN commonly uses either 10808 or 10809 for HTTP/SOCKS5 depending
+		// on configuration; probe the already-open listener instead of dialing twice.
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		_, _ = conn.Write([]byte{0x05, 0x01, 0x00})
+		var buf [2]byte
+		if n, err := conn.Read(buf[:]); err == nil && n == 2 && buf[0] == 0x05 && buf[1] == 0x00 {
+			scheme = "socks5"
+		}
+	}
+
+	return ProxyCandidate{
+		URL:  fmt.Sprintf("%s://%s:%d", scheme, host, port),
+		Name: name,
+	}, true
+}
+
+// DetectUpstreamProxies probes every common local proxy port concurrently while
+// preserving deterministic probePorts priority order in the returned slice.
 func DetectUpstreamProxies() []ProxyCandidate {
-	var candidates []struct {
+	type candidateSpec struct {
 		port int
 		name string
 	}
-	candidates = append(candidates, probePorts...)
+	candidates := make([]candidateSpec, 0, len(probePorts)+1)
+	for _, p := range probePorts {
+		candidates = append(candidates, candidateSpec{port: p.port, name: p.name})
+	}
 	if runtime.GOOS == "darwin" {
-		candidates = append(candidates, struct {
-			port int
-			name string
-		}{6152, "Surge (HTTP)"})
+		candidates = append(candidates, candidateSpec{port: 6152, name: "Surge (HTTP)"})
 	}
 
-	var detected []ProxyCandidate
-	for _, cand := range candidates {
-		if !IsPortOpen("127.0.0.1", cand.port, 300*time.Millisecond) {
-			continue
-		}
+	results := make([]ProxyCandidate, len(candidates))
+	reachable := make([]bool, len(candidates))
 
-		scheme := "http"
-		if cand.port != 8099 && cand.port != 7890 && cand.port != 7897 && cand.port != 7891 && cand.port != 8123 {
-			// v2rayN commonly uses either 10808 or 10809 for HTTP/SOCKS5 depending
-			// on configuration; probe the listener instead of hard-coding the scheme.
-			if conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", cand.port), 300*time.Millisecond); err == nil {
-				_ = conn.SetDeadline(time.Now().Add(300 * time.Millisecond))
-				_, _ = conn.Write([]byte{0x05, 0x01, 0x00})
-				buf := make([]byte, 2)
-				if n, err := conn.Read(buf); err == nil && n == 2 && buf[0] == 0x05 && buf[1] == 0x00 {
-					scheme = "socks5"
-				}
-				_ = conn.Close()
+	var wg sync.WaitGroup
+	wg.Add(len(candidates))
+	for i, cand := range candidates {
+		go func(idx int, spec candidateSpec) {
+			defer wg.Done()
+			if found, ok := probeUpstreamCandidate("127.0.0.1", spec.port, spec.name, 300*time.Millisecond); ok {
+				results[idx] = found
+				reachable[idx] = true
 			}
-		}
+		}(i, cand)
+	}
+	wg.Wait()
 
-		detected = append(detected, ProxyCandidate{
-			URL:  fmt.Sprintf("%s://127.0.0.1:%d", scheme, cand.port),
-			Name: cand.name,
-		})
+	var detected []ProxyCandidate
+	for i, ok := range reachable {
+		if ok {
+			detected = append(detected, results[i])
+		}
 	}
 	return detected
 }

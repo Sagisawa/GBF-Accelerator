@@ -443,3 +443,16 @@ func TestProxy_Disk304_SingleLogAndAsyncRAMWarmup(t *testing.T) {
 		}
 	}
 }
+
+func TestHotGBFCertDomains_IncludesSteamEntry(t *testing.T) {
+	found := false
+	for _, host := range hotGBFCertDomains {
+		if host == "steam.granbluefantasy.com" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected hotGBFCertDomains to include steam.granbluefantasy.com, got %v", hotGBFCertDomains)
+	}
+}

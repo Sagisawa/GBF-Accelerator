@@ -816,6 +816,7 @@ func (s *ProxyServer) prepareAPIRequestTrace(req *http.Request, onGotConn func(r
 
 var hotGBFCertDomains = []string{
 	"game.granbluefantasy.jp",
+	"steam.granbluefantasy.com",
 	"gbf.game.mbga.jp",
 	"connect.mobage.jp",
 	"sp.mbga.jp",
@@ -1721,26 +1722,7 @@ func isLoopbackOrSelfIP(ip net.IP, localIP string) bool {
 			return true
 		}
 	}
-	// Check against local interface addresses
-	if ifaces, err := net.Interfaces(); err == nil {
-		for _, iface := range ifaces {
-			if addrs, err := iface.Addrs(); err == nil {
-				for _, addr := range addrs {
-					var ifIP net.IP
-					switch v := addr.(type) {
-					case *net.IPNet:
-						ifIP = v.IP
-					case *net.IPAddr:
-						ifIP = v.IP
-					}
-					if ifIP != nil && ifIP.Equal(ip) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
+	return config.IsLocalInterfaceIP(ip)
 }
 
 func extractEmbeddedIP(host string) net.IP {
