@@ -20,6 +20,54 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Detect macOS scope
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.detect.outputs.macos }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Detect whether macOS is affected
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "Non-push run: running macOS checks."
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          base="${{ github.event.before }}"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] \
+            || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "Cannot resolve previous commit; assuming macOS is affected."
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "$base" HEAD)"
+          echo "Changed files since ${base}:"
+          echo "$changed"
+
+          # GitHub-hosted macOS runners frequently time out queuing ("not acquired by Runner").
+          # On push to main, run the macOS runner only when darwin/macOS paths, install_ca.sh,
+          # or Go module definitions change; PRs and workflow_dispatch always run macOS checks,
+          # and ubuntu-latest cross-build still verifies darwin/amd64 + darwin/arm64 compilation.
+          if printf '%s\n' "$changed" \
+            | grep -Eiq '^(install_ca\.sh|engine/go\.(mod|sum))$|darwin|macos'; then
+            echo "macOS-relevant paths touched."
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No macOS-specific paths touched; skipping macOS runner on push."
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+          fi
+
   commit-policy:
     name: Commit policy (English-only)
     if: github.event_name == 'pull_request'
@@ -105,6 +153,8 @@ jobs:
 
   go-darwin:
     name: Go macOS checks
+    needs: scope
+    if: needs.scope.outputs.macos == 'true'
     runs-on: macos-15-intel
 
     defaults:
