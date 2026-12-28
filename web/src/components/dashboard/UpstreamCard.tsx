@@ -7,6 +7,7 @@ import { Badge } from '../common/Badge'
 import { Button } from '../common/Button'
 import { SettingToggleRow, ToggleSwitch } from '../common/ToggleSwitch'
 import { InfoTip } from '../common/InfoTip'
+import { DirectDNSSettings, type DNSSettings } from './DirectDNSSettings'
 
 export interface UpstreamCardProps {
   status: RuntimeStatus | null
@@ -41,6 +42,9 @@ export interface UpstreamCardProps {
   onProbeBackupUpstream: () => void
   onSaveFailover: () => void
   onToggleDirect: () => void
+  dnsServer: string
+  dnsIPv4Only: boolean
+  onDirectDNS: (patch: DNSSettings) => void
   onToggleShimakaze: () => void
   onSavePort: () => void
   onResetPort: () => void
@@ -81,6 +85,9 @@ export const UpstreamCard: React.FC<UpstreamCardProps> = ({
   onProbeBackupUpstream,
   onSaveFailover,
   onToggleDirect,
+  dnsServer,
+  dnsIPv4Only,
+  onDirectDNS,
   onToggleShimakaze,
   onSavePort,
   onResetPort,
@@ -388,6 +395,9 @@ export const UpstreamCard: React.FC<UpstreamCardProps> = ({
             onChange={onToggleDirect}
             disabled={Boolean(loadingAction)}
           />
+
+          <DirectDNSSettings key={dnsServer + '/' + dnsIPv4Only} server={dnsServer} ipv4Only={dnsIPv4Only}
+            disabled={Boolean(loadingAction)} onSave={onDirectDNS} />
 
           <SettingToggleRow
             label={t('cards.upstream.shimakazeShort')}
