@@ -691,10 +691,39 @@ func IsLocalInterfaceIP(ip net.IP) bool {
 	return false
 }
 
+var (
+	baseDirOverrideMu sync.RWMutex
+	baseDirOverride   string
+)
+
+// SetBaseDir configures an explicit base directory override (e.g. from -base-dir)
+// so all writable user data paths (config, certs, Android patcher tools, JRE,
+// backups, patch outputs, and helper files) resolve consistently instead of next
+// to the executable. Passing an empty string clears the override.
+func SetBaseDir(dir string) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed != "" {
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			trimmed = abs
+		} else {
+			trimmed = filepath.Clean(trimmed)
+		}
+	}
+	baseDirOverrideMu.Lock()
+	baseDirOverride = trimmed
+	baseDirOverrideMu.Unlock()
+}
+
 // GetBaseDir returns the base directory for writable user data (config.json, certs, cache).
 // On macOS, if the executable is inside a .app bundle (e.g. .../GBF_Accelerator.app/Contents/MacOS/...),
 // writable user data must live in ~/Library/Application Support/GBF-Accelerator to satisfy Gatekeeper.
 func GetBaseDir() string {
+	baseDirOverrideMu.RLock()
+	override := baseDirOverride
+	baseDirOverrideMu.RUnlock()
+	if override != "" {
+		return override
+	}
 	// Released portable builds keep writable data beside the executable.
 	// macOS .app bundles are the exception: bundle contents may be read-only,
 	// so writable data is stored in the user's Application Support directory.

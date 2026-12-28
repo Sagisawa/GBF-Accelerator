@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -168,14 +169,10 @@ func main() {
 		os.Exit(0)
 	}
 
-	baseDir := config.GetBaseDir()
-	if *baseDirFlag != "" {
-		if abs, err := filepath.Abs(*baseDirFlag); err == nil {
-			baseDir = abs
-		} else {
-			baseDir = *baseDirFlag
-		}
+	if trimmedBaseDir := strings.TrimSpace(*baseDirFlag); trimmedBaseDir != "" {
+		config.SetBaseDir(trimmedBaseDir)
 	}
+	baseDir := config.GetBaseDir()
 	actualCfgPath := *configPath
 	if *configPath == "config.json" && baseDir != "." {
 		actualCfgPath = filepath.Join(baseDir, "config.json")

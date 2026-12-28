@@ -181,8 +181,6 @@ func TestConfigManager_CommitCallbackNoDeadlock(t *testing.T) {
 	}
 }
 
-
-
 func TestConfigManager_PartialConfigPreservesDefaults(t *testing.T) {
 	tempFile, err := os.CreateTemp("", "gbf_partial_config_*.json")
 	if err != nil {
@@ -209,7 +207,6 @@ func TestConfigManager_PartialConfigPreservesDefaults(t *testing.T) {
 		t.Fatalf("partial config reset defaults: %+v", cfg)
 	}
 }
-
 
 func TestUpstreamFailoverDefaults(t *testing.T) {
 	cfg := DefaultConfig()
@@ -600,4 +597,25 @@ func TestNormalizeCacheDir_FoolproofACGPower(t *testing.T) {
 	}
 }
 
+func TestSetBaseDirOverride(t *testing.T) {
+	defaultDir := GetBaseDir()
+	t.Cleanup(func() {
+		SetBaseDir("")
+	})
 
+	customDir := t.TempDir()
+	SetBaseDir("  " + customDir + "  ")
+	wantAbs, err := filepath.Abs(customDir)
+	if err != nil {
+		t.Fatalf("filepath.Abs: %v", err)
+	}
+	if got := GetBaseDir(); got != wantAbs {
+		t.Fatalf("GetBaseDir() after SetBaseDir = %q, want %q", got, wantAbs)
+	}
+
+	// Clearing restores default executable-relative resolution.
+	SetBaseDir("   ")
+	if got := GetBaseDir(); got != defaultDir {
+		t.Fatalf("GetBaseDir() after clear = %q, want %q", got, defaultDir)
+	}
+}
