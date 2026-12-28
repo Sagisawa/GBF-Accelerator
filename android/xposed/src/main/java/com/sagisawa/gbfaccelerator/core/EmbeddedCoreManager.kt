@@ -32,8 +32,8 @@ import java.util.zip.ZipInputStream
 object EmbeddedCoreManager {
 
     private const val TAG = "GBF-ACC-EmbeddedCore"
-    const val MODULE_VERSION = "2.6.2"
-    const val MODULE_VERSION_CODE = 10
+    const val MODULE_VERSION = "2.7.0"
+    const val MODULE_VERSION_CODE = 11
     const val PROXY_PORT = 8124
     const val CONTROL_PORT = 8125
 

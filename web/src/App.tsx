@@ -425,7 +425,7 @@ export const App: React.FC = () => {
           .then((data) => {
             if (!data?.tag_name) return
             const latest = data.tag_name.replace(/^v/, '').trim()
-            const current = (status.version || '2.6.2').replace(/^v/, '').trim()
+            const current = (status.version || '2.7.0').replace(/^v/, '').trim()
             if (latest && isNewerVersion(latest, current)) {
               setUpdateInfo({ available: true, version: latest })
             }
@@ -1596,7 +1596,7 @@ export const App: React.FC = () => {
       <UpdateModal
         isOpen={isUpdateModalOpen}
         onClose={() => setIsUpdateModalOpen(false)}
-        currentVersion={status?.version || '2.6.2'}
+        currentVersion={status?.version || '2.7.0'}
       />
 
       <LiveLogsWindow

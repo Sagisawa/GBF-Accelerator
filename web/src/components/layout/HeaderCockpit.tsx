@@ -171,7 +171,7 @@ export const HeaderCockpit: React.FC<HeaderCockpitProps> = ({
 
                   {!isScrolled && (
                     <span className="text-[10px] sm:text-[11px] font-mono font-semibold px-1.5 sm:px-2 py-0.5 rounded-full inset-panel text-label-secondary leading-tight whitespace-nowrap">
-                      v{status?.version || '2.6.2'}
+                      v{status?.version || '2.7.0'}
                     </span>
                   )}
 
