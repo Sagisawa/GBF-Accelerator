@@ -1515,7 +1515,7 @@ export const zh = {
       "accPatchNotesTitle": "兼容与使用说明",
       "accPatchNote1": "仅支持 arm64-v8a 设备与 Android 系统原生 WebView 浏览器（不支持独立 Chromium / Gecko 内核，Via 因登录 GBF 问题不再推荐）。",
       "accPatchNote2": "暂不支持安卓版 ACGPower (acgp)，请配合 Clash、v2rayNG、Sing-box、UU、奇游或岛风go 等标准 TUN 工具使用。",
-      "accPatchNote3": "若小米 HyperOS / MIUI 原生分包安装失败，可在 ACC Patch 中点击【导出】生成 .apks，再配合 SAI 或 Shizuku 安装。",
+      "accPatchNote3": "若较早版本 MIUI / HyperOS 原生分包安装失败，可在 ACC Patch 中点击【导出】生成 .apks，再配合 SAI 或 Shizuku 安装（小米 12s Pro / HyperOS 2–3 已验证可直装）。",
       "accPatchAdbTitle": "通过 USB (ADB) 一键安装到手机",
       "accPatchAdbDesc": "自动从 GitHub 下载最新版 ACC Patch、校验 SHA-256 并通过 ADB 直接装入手机（无需安装 Java / LSPatch 环境）。",
       "accPatchAdbMissing": "尚未检测到 ADB 工具；仅需下载约 2.8 MB 的轻量平台工具即可一键推送安装。",

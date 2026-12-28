@@ -1517,7 +1517,7 @@ export const en: TranslationSchema = {
       "accPatchNotesTitle": "Compatibility Notes",
       "accPatchNote1": "Supports arm64-v8a devices and Android system WebView browsers only (standalone Chromium / Gecko unsupported; Via is no longer recommended).",
       "accPatchNote2": "Android ACGPower (acgp) is unsupported; use standard TUN tools such as Clash, v2rayNG, Sing-box, UU, or ShimakazeGO.",
-      "accPatchNote3": "If native split-APK installation fails on HyperOS / MIUI, export a .apks file in ACC Patch and install via SAI or Shizuku.",
+      "accPatchNote3": "If native split-APK installation fails on older MIUI / HyperOS builds, export a .apks file in ACC Patch and install via SAI or Shizuku (verified working directly on Xiaomi 12s Pro / HyperOS 2–3).",
       "accPatchAdbTitle": "One-Click Install via USB (ADB)",
       "accPatchAdbDesc": "Automatically downloads the latest ACC Patch from GitHub, verifies SHA-256, and installs it via ADB (no Java / LSPatch needed).",
       "accPatchAdbMissing": "ADB not detected yet; download the lightweight platform tools (~2.8 MB) to install over USB.",

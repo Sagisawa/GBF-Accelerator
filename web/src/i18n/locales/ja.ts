@@ -1517,7 +1517,7 @@ export const ja: TranslationSchema = {
       "accPatchNotesTitle": "互換性と注意点",
       "accPatchNote1": "arm64-v8a 端末および Android システム WebView ブラウザのみ対応（独立 Chromium / Gecko 非対応、Via はログイン問題のため非推奨）。",
       "accPatchNote2": "Android 版 ACGPower (acgp) は非対応です。Clash / v2rayNG / Sing-box などの標準 TUN ツールと併用してください。",
-      "accPatchNote3": "HyperOS / MIUI で分割 APK の直接インストールに失敗する場合は、ACC Patch で .apks を書き出し SAI / Shizuku で導入してください。",
+      "accPatchNote3": "旧バージョンの MIUI / HyperOS で分割 APK の直接インストールに失敗する場合は、ACC Patch で .apks を書き出し SAI / Shizuku で導入してください（Xiaomi 12s Pro / HyperOS 2–3 は直接導入を確認済み）。",
       "accPatchAdbTitle": "USB (ADB) でスマホへワンクリック導入",
       "accPatchAdbDesc": "GitHub から最新 ACC Patch を自動取得し、SHA-256 検証後に ADB 経由で直接インストールします（Java / LSPatch 不要）。",
       "accPatchAdbMissing": "ADB ツールが未検出です。軽量プラットフォームツール（約 2.8 MB）を取得すると USB 経由で導入できます。",
