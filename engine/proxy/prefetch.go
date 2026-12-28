@@ -1123,7 +1123,7 @@ func (pe *PrefetchEngine) processFetchItem(item prefetchItem) {
 		}
 
 		ct := resp.Header.Get("Content-Type")
-		if !cache.IsValidCacheContent(item.path, ct, data) {
+		if !cache.IsValidCacheContentWithEncoding(item.path, ct, resp.Header.Get("Content-Encoding"), data) {
 			return failFetch(fmt.Sprintf("invalid cache content (type=%q)", ct))
 		}
 

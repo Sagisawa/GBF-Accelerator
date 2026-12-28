@@ -103,8 +103,7 @@ func TestSingleFlight_ForegroundPreemptsPrefetch(t *testing.T) {
 	defer stats.Close()
 
 	var upstreamHits atomic.Int64
-	payload := make([]byte, 8*1024)
-	copy(payload, []byte("var fg = 1; "))
+	payload := bytes.Repeat([]byte("var fg = 1; "), 683)
 
 	ts, client := newMockAssetServer(func(w http.ResponseWriter, r *http.Request) {
 		upstreamHits.Add(1)

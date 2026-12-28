@@ -20,6 +20,9 @@ func makeFakePNG(size int) []byte {
 func makeFakeJS(size int) []byte {
 	buf := make([]byte, size)
 	_, _ = crand.Read(buf)
+	for i := range buf {
+		buf[i] = 'a' + (buf[i] % 26)
+	}
 	copy(buf, []byte("var a = 1; "))
 	return buf
 }

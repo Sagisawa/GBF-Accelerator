@@ -2787,7 +2787,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 				return nil, fmt.Errorf("asset exceeded batch limit")
 			}
 
-			if !cache.IsValidCacheContent(cleanPath, ct, data) {
+			if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), data) {
 				if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 					return fb, nil
 				}
@@ -2840,7 +2840,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 			}
 			finishUpstream(nil, initialElapsed)
 
-			if !cache.IsValidCacheContent(cleanPath, ct, initialChunk) {
+			if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), initialChunk) {
 				if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 					return fb, nil
 				}
@@ -2870,7 +2870,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 		}
 
 		// Early fast-rejection check
-		if !cache.CanEarlyStream(cleanPath, ct, initialChunk) {
+		if !cache.CanEarlyStreamWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), initialChunk) {
 			// Early check rejected (e.g. HTML error page or magic byte mismatch, or uncertain gzip):
 			// Conservative bounded fallback up to maxRAMItemSize
 			remLimit := maxRAMItemSize - int64(len(initialChunk))
@@ -2890,7 +2890,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 				return nil, fmt.Errorf("invalid cache content")
 			}
 			fullData := append(initialChunk, rest...)
-			if !cache.IsValidCacheContent(cleanPath, ct, fullData) {
+			if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), fullData) {
 				if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 					return fb, nil
 				}
@@ -3105,7 +3105,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 			_ = tmpFile.Close()
 			tmpFile = nil
 
-			if !cache.IsValidCacheFile(cleanPath, ct, tmpPath) {
+			if !cache.IsValidCacheFileWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), tmpPath) {
 				if _, statErr := os.Stat(tmpPath); statErr != nil {
 					disableCache("failed to open disk temp file for validation", statErr)
 					return nil, nil
@@ -3130,7 +3130,7 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 		}
 
 		fullData := memBuf.Bytes()
-		if !cache.IsValidCacheContent(cleanPath, ct, fullData) {
+		if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), fullData) {
 			disableCache("invalid cache content after stream", nil)
 			return nil, errInvalidPostStreamCache
 		}
@@ -4138,7 +4138,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 			writeHTTPResponse(w, http.StatusBadGateway, nil, nil, false, req.Close)
 			return !req.Close
 		}
-		if !cache.IsValidCacheContent(cleanPath, ct, data) {
+		if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), data) {
 			if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 				return s.serveRangeFromFallbackItem(w, req, fb, false)
 			}
@@ -4190,7 +4190,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 			return !req.Close
 		}
 		finishUpstream(statusErr, initialElapsed)
-		if !cache.IsValidCacheContent(cleanPath, ct, initialChunk) {
+		if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), initialChunk) {
 			if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 				return s.serveRangeFromFallbackItem(w, req, fb, false)
 			}
@@ -4219,7 +4219,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 	}
 
 	// Early validation check
-	if !cache.CanEarlyStream(cleanPath, ct, initialChunk) {
+	if !cache.CanEarlyStreamWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), initialChunk) {
 		remLimit := maxRAMItemSize - int64(len(initialChunk))
 		if remLimit < 0 {
 			remLimit = 0
@@ -4239,7 +4239,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 			return !req.Close
 		}
 		fullData := append(initialChunk, rest...)
-		if !cache.IsValidCacheContent(cleanPath, ct, fullData) {
+		if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), fullData) {
 			if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 				return s.serveRangeFromFallbackItem(w, req, fb, false)
 			}
@@ -4460,7 +4460,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 			_ = tmpFile.Close()
 			tmpFile = nil
 
-			if !cache.IsValidCacheFile(cleanPath, ct, tmpPath) {
+			if !cache.IsValidCacheFileWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), tmpPath) {
 				if _, statErr := os.Stat(tmpPath); statErr != nil {
 					disableCache("failed to open disk temp file for validation", statErr)
 					return !req.Close
@@ -4483,7 +4483,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 				targetHost, cleanPath, totalRead))
 		} else if memBuf != nil {
 			fullData := memBuf.Bytes()
-			if !cache.IsValidCacheContent(cleanPath, ct, fullData) {
+			if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), fullData) {
 				disableCache("invalid cache content after stream", nil)
 				return !req.Close
 			}

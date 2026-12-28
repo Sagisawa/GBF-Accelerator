@@ -26,6 +26,21 @@ import (
 // to protect RAM cache capacity from being dominated by large objects.
 const MaxDiskDirectReadSize = 2 * 1024 * 1024
 
+// CurrentTextValidationLevel marks cache metadata written after NUL-byte text asset
+// validation was added. Legacy .ext files (ValidationLevel == 0) remain trusted for
+// binary assets, while text assets (.js/.css/.json) re-validate once on read.
+const CurrentTextValidationLevel = 2
+
+func isDiskMetaTrustworthy(cleanKey string, verified, textValidated bool) bool {
+	if !verified {
+		return false
+	}
+	if textValidated {
+		return true
+	}
+	return !hasTextAssetExtension(cleanKey)
+}
+
 // diskMeta represents the persisted metadata stored in .ext files.
 // It maintains backward compatibility with Version 1 metadata schemas.
 type diskMeta struct {
@@ -42,6 +57,7 @@ type diskMeta struct {
 	// NOTE: This represents operational validity within the project cache lifecycle;
 	// it is NOT a cryptographic proof of integrity or absolute tamper-resistance.
 	Verified          bool   `json:"verified,omitempty"`
+	ValidationLevel   int    `json:"vl,omitempty"`
 	Size              int64  `json:"size,omitempty"`
 	MTimeNano         int64  `json:"mtime,omitempty"`
 	LegacyMTimeNano   int64  `json:"mtime_nano,omitempty"`
@@ -217,6 +233,7 @@ type diskMetaEntry struct {
 	exists          bool
 	hasMeta         bool
 	verified        bool
+	textValidated   bool
 	ceChecked       bool
 }
 
@@ -281,6 +298,7 @@ func (m *Manager) recordDiskPresence(key string, mtimeNano int64, size int64) {
 			entry.etag = ""
 			entry.lastModified = ""
 			entry.verified = false
+			entry.textValidated = false
 			entry.ceChecked = false
 		}
 		entry.exists = true
@@ -344,13 +362,20 @@ func (m *Manager) deleteDiskMeta(key string) {
 	}
 }
 
-func (m *Manager) markDiskMetaCEChecked(key string, mtimeNano, size int64, ce string) {
+func (m *Manager) markDiskMetaProbed(key string, mtimeNano, size int64, ce string, ceChecked, textValidated bool) {
 	shard := m.diskMetaShard(key)
 	shard.mu.Lock()
 	if cur, exists := shard.items[key]; exists && cur.hasMeta && cur.mtimeNano == mtimeNano && cur.size == size {
-		changed := !cur.ceChecked || cur.contentEncoding != ce
-		cur.contentEncoding = ce
-		cur.ceChecked = true
+		changed := false
+		if ceChecked && (!cur.ceChecked || cur.contentEncoding != ce) {
+			cur.contentEncoding = ce
+			cur.ceChecked = true
+			changed = true
+		}
+		if textValidated && !cur.textValidated {
+			cur.textValidated = true
+			changed = true
+		}
 		shard.items[key] = cur
 		shard.mu.Unlock()
 		if changed {
@@ -1119,16 +1144,26 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 			etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 		}
 		ce := meta.contentEncoding
-		if ce == "" && !meta.ceChecked {
+		needCE := ce == "" && !meta.ceChecked
+		needText := !meta.textValidated && hasTextAssetExtension(cleanKey)
+		if needCE || needText {
 			var checked bool
-			ce, checked = m.ensureEncodingFromBody(filePath, ce)
-			if checked {
+			var probeStatus cacheStreamCheckStatus
+			ce, checked, probeStatus = m.probeDiskBodyMeta(cleanKey, filePath, ce, needText)
+			if probeStatus == cacheStreamCorrupted {
+				m.evictCorruptedDiskMetaFile(normNS, cleanKey, filePath, mtimeNano, size, tok, isSharedHostsPath)
+				return nil, false
+			}
+			if probeStatus == cacheStreamIOError && needText {
+				return nil, false
+			}
+			if probeStatus == cacheStreamOK && (checked || needText) {
 				m.persistMu.RLock()
 				shard := m.tokenShardByCanon(tok.canonKey)
 				shard.mu.Lock()
 				if isTokenValidLocked(shard, tok, m.generation) {
 					if !isSharedHostsPath || checkDiskFileOwnership(normNS, cleanKey, filePath) {
-						m.markDiskMetaCEChecked(ramKey, mtimeNano, size, ce)
+						m.markDiskMetaProbed(ramKey, mtimeNano, size, ce, checked, needText)
 					}
 				}
 				shard.mu.Unlock()
@@ -1179,7 +1214,16 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 	if etag == "" {
 		etag = fmt.Sprintf("\"%x-%x\"", mtimeNano/1e9, size)
 	}
-	ce, ceChecked := m.ensureEncodingFromBody(filePath, meta.ContentEncoding)
+	metaTextValidated := meta.ValidationLevel >= CurrentTextValidationLevel
+	needText := !metaTextValidated && hasTextAssetExtension(cleanKey)
+	ce, ceChecked, probeStatus := m.probeDiskBodyMeta(cleanKey, filePath, meta.ContentEncoding, needText)
+	if probeStatus == cacheStreamCorrupted {
+		m.evictCorruptedDiskMetaFile(normNS, cleanKey, filePath, mtimeNano, size, tok, isSharedHostsPath)
+		return nil, false
+	}
+	if probeStatus == cacheStreamIOError && needText {
+		return nil, false
+	}
 
 	// Populate in-memory index for future fast lookups only if opToken is still valid
 	m.persistMu.RLock()
@@ -1208,6 +1252,7 @@ func (m *Manager) loadDiskMetaWithStat(ns, cleanKey, filePath string, mtimeNano,
 		exists:          true,
 		hasMeta:         true,
 		verified:        true,
+		textValidated:   metaTextValidated || (needText && probeStatus == cacheStreamOK),
 		ceChecked:       ceChecked,
 	})
 	shard.mu.Unlock()
@@ -1249,7 +1294,7 @@ func (m *Manager) loadDiskMetaFast(ns, cleanKey, filePath string) (*CacheItem, b
 		mtimeNano := fi.ModTime().UnixNano()
 		size := fi.Size()
 		ramKey := makeRAMKey(normNS, cleanKey)
-		if meta, ok := m.getDiskMeta(ramKey); ok && meta.hasMeta && meta.verified &&
+		if meta, ok := m.getDiskMeta(ramKey); ok && meta.hasMeta && isDiskMetaTrustworthy(cleanKey, meta.verified, meta.textValidated) &&
 			(meta.contentEncoding != "" || meta.ceChecked) &&
 			meta.mtimeNano == mtimeNano && meta.size == size &&
 			(meta.namespace == "" || meta.namespace == normNS) {
@@ -1385,6 +1430,7 @@ func (m *Manager) VerifyAndGetMetadataWithNamespace(ns, urlPath string) (*CacheI
 									exists:          true,
 									hasMeta:         true,
 									verified:        altMeta.verified,
+									textValidated:   altMeta.textValidated,
 									ceChecked:       altMeta.ceChecked,
 								})
 							}
@@ -1505,7 +1551,7 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 	}
 	contentType = resolveContentType(contentType, filePath)
 
-	if !IsValidCacheFile(cleanKey, contentType, filePath) {
+	if !IsValidCacheFileWithEncoding(cleanKey, contentType, contentEncoding, filePath) {
 		m.deleteDiskMeta(ramKey)
 		if m.autoRepair.Load() {
 			_ = os.Remove(filePath)
@@ -1566,6 +1612,7 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 			exists:          true,
 			hasMeta:         true,
 			verified:        true,
+			textValidated:   true,
 			ceChecked:       true,
 		})
 		extTask = &persistTask{
@@ -1584,6 +1631,7 @@ func (m *Manager) verifyDiskMetaOnlyWithToken(ns, cleanKey, filePath string, tok
 				ContentType:     contentType,
 				Version:         1,
 				Verified:        true,
+				ValidationLevel: CurrentTextValidationLevel,
 				Size:            size,
 				MTimeNano:       mtimeNano,
 			},
@@ -1713,6 +1761,7 @@ func (m *Manager) GetWithNamespace(ns, urlPath string) (*CacheItem, string) {
 							exists:          true,
 							hasMeta:         true,
 							verified:        altMeta.verified,
+							textValidated:   altMeta.textValidated,
 							ceChecked:       true,
 						})
 					}
@@ -1822,7 +1871,7 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 				contentEncoding = meta.ContentEncoding
 				etag = meta.ETag
 				lastMod = meta.LastModified
-				if meta.Verified && meta.Size == size && meta.MTimeNano == mtimeNano {
+				if isDiskMetaTrustworthy(cleanKey, meta.Verified, meta.ValidationLevel >= CurrentTextValidationLevel) && meta.Size == size && meta.MTimeNano == mtimeNano {
 					extVerified = true
 				}
 			}
@@ -1872,7 +1921,7 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 			contentEncoding = meta.contentEncoding
 			etag = meta.etag
 			lastMod = meta.lastModified
-			extVerified = meta.verified
+			extVerified = isDiskMetaTrustworthy(cleanKey, meta.verified, meta.textValidated)
 		} else {
 			needsIndexSave = true
 			var parsedMeta diskMeta
@@ -1885,7 +1934,7 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 					contentEncoding = meta.ContentEncoding
 					etag = meta.ETag
 					lastMod = meta.LastModified
-					if meta.Verified && meta.Size == size && meta.MTimeNano == mtimeNano {
+					if isDiskMetaTrustworthy(cleanKey, meta.Verified, meta.ValidationLevel >= CurrentTextValidationLevel) && meta.Size == size && meta.MTimeNano == mtimeNano {
 						extVerified = true
 					}
 				}
@@ -1905,7 +1954,7 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 		// and its physical size + mtimeNano still match the verified metadata.
 		validContent = !strings.Contains(strings.ToLower(contentType), "text/html")
 	} else {
-		validContent = IsValidCacheContent(cleanKey, contentType, data)
+		validContent = IsValidCacheContentWithEncoding(cleanKey, contentType, contentEncoding, data)
 	}
 	if !validContent {
 		m.deleteDiskMeta(ramKey)
@@ -1961,6 +2010,7 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 				exists:          true,
 				hasMeta:         true,
 				verified:        true,
+				textValidated:   true,
 				ceChecked:       true,
 			})
 			if !extVerified {
@@ -1973,6 +2023,7 @@ func (m *Manager) loadAndValidateDiskItemWithToken(ns string, cleanKey string, f
 					ContentType:     contentType,
 					Version:         1,
 					Verified:        true,
+					ValidationLevel: CurrentTextValidationLevel,
 					Size:            size,
 					MTimeNano:       mtimeNano,
 				})
@@ -2192,7 +2243,7 @@ func (m *Manager) saveRAMInternal(ns, urlPath string, headers map[string]string,
 	}
 	ns = normNS
 	ct := getHeader(headers, "content-type")
-	if !validated && !IsValidCacheContent(cleanKey, ct, data) {
+	if !validated && !IsValidCacheContentWithEncoding(cleanKey, ct, getHeader(headers, "content-encoding"), data) {
 		return nil, "", "", 0, opToken{}, false
 	}
 
@@ -2512,6 +2563,7 @@ func (m *Manager) saveToDiskWithNSAndToken(ns, cleanKey, filePath string, header
 		ContentType:     ct,
 		Version:         1,
 		Verified:        true,
+		ValidationLevel: CurrentTextValidationLevel,
 		Size:            fileSize,
 		MTimeNano:       mtimeNano,
 		Namespace:       normNS,
@@ -2537,6 +2589,7 @@ func (m *Manager) saveToDiskWithNSAndToken(ns, cleanKey, filePath string, header
 			exists:          true,
 			hasMeta:         true,
 			verified:        true,
+			textValidated:   true,
 			ceChecked:       true,
 		})
 	}
@@ -2655,7 +2708,7 @@ func (m *Manager) OpenDiskStream(ns, urlPath string) (io.ReadCloser, int64, erro
 		// If inconsistent, treat as cache invalidation.
 		ramKey := makeRAMKey(ns, k)
 		matched := false
-		if meta, ok := m.getDiskMeta(ramKey); ok && meta.hasMeta && meta.verified && (meta.namespace == "" || meta.namespace == ns) {
+		if meta, ok := m.getDiskMeta(ramKey); ok && meta.hasMeta && isDiskMetaTrustworthy(k, meta.verified, meta.textValidated) && (meta.namespace == "" || meta.namespace == ns) {
 			if actualSize == meta.size && actualMtime == meta.mtimeNano {
 				matched = true
 			} else {
@@ -2664,7 +2717,7 @@ func (m *Manager) OpenDiskStream(ns, urlPath string) (io.ReadCloser, int64, erro
 				return nil, 0, fmt.Errorf("cache file size/mtime modified after verification: %s (size %d vs %d, mtime %d vs %d)", p, actualSize, meta.size, actualMtime, meta.mtimeNano)
 			}
 		} else if metaBytes, err := os.ReadFile(p + ".ext"); err == nil {
-			if extMeta, ok := parseExtFile(metaBytes); ok && extMeta.Verified && isDiskFileOwnedByNamespace(ns, k, extMeta, true) {
+			if extMeta, ok := parseExtFile(metaBytes); ok && isDiskMetaTrustworthy(k, extMeta.Verified, extMeta.ValidationLevel >= CurrentTextValidationLevel) && isDiskFileOwnedByNamespace(ns, k, extMeta, true) {
 				if actualSize == extMeta.Size && actualMtime == extMeta.MTimeNano {
 					m.persistMu.RLock()
 					shard := m.tokenShardByCanon(tok.canonKey)
@@ -2688,6 +2741,7 @@ func (m *Manager) OpenDiskStream(ns, urlPath string) (io.ReadCloser, int64, erro
 							exists:          true,
 							hasMeta:         true,
 							verified:        true,
+							textValidated:   extMeta.ValidationLevel >= CurrentTextValidationLevel,
 							ceChecked:       extMeta.ContentEncoding != "",
 						})
 					}
@@ -2707,7 +2761,7 @@ func (m *Manager) OpenDiskStream(ns, urlPath string) (io.ReadCloser, int64, erro
 
 		if !matched && k != cleanKey {
 			origKey := makeRAMKey(ns, cleanKey)
-			if meta, ok := m.getDiskMeta(origKey); ok && meta.hasMeta && meta.verified && (meta.namespace == "" || meta.namespace == ns) {
+			if meta, ok := m.getDiskMeta(origKey); ok && meta.hasMeta && isDiskMetaTrustworthy(cleanKey, meta.verified, meta.textValidated) && (meta.namespace == "" || meta.namespace == ns) {
 				if actualSize == meta.size && actualMtime == meta.mtimeNano {
 					matched = true
 				} else {
@@ -2912,6 +2966,7 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 		ContentType:     ct,
 		Version:         1,
 		Verified:        true,
+		ValidationLevel: CurrentTextValidationLevel,
 		Size:            totalSize,
 		MTimeNano:       mtimeNano,
 		Namespace:       ns,
@@ -2935,6 +2990,7 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 			exists:          true,
 			hasMeta:         true,
 			verified:        true,
+			textValidated:   true,
 			ceChecked:       true,
 		})
 	}
@@ -3149,35 +3205,81 @@ func readRootHead(root *os.Root, rel string, n int) ([]byte, error) {
 	return buf[:read], nil
 }
 
-// ensureEncodingFromBody backfills a missing Content-Encoding by reading only the
-// leading magic bytes. Metadata fast paths must never return an empty tag for a
-// compressed body, otherwise the proxy serves an undecodable stream. When the tag
-// is already present no file I/O happens. Returns (normalizedCE, checked), where
-// checked is true only when ce was already non-empty or the file header was read.
-func (m *Manager) ensureEncodingFromBody(filePath, ce string) (string, bool) {
-	if ce != "" {
-		return ce, true
+// evictCorruptedDiskMetaFile safely evicts a corrupted disk file discovered during metadata
+// probing only if its token, size, mtime, and ownership still match what was probed, preventing
+// TOCTOU deletion of a freshly rewritten healthy asset.
+func (m *Manager) evictCorruptedDiskMetaFile(ns, cleanKey, filePath string, mtimeNano, size int64, tok opToken, isSharedHostsPath bool) {
+	m.persistMu.RLock()
+	shard := m.tokenShardByCanon(tok.canonKey)
+	shard.mu.Lock()
+	defer func() {
+		shard.mu.Unlock()
+		m.persistMu.RUnlock()
+	}()
+	if !isTokenValidLocked(shard, tok, m.generation) {
+		return
+	}
+	if curFi, sErr := os.Stat(filePath); sErr != nil || curFi.IsDir() || curFi.Size() != size || curFi.ModTime().UnixNano() != mtimeNano {
+		return
+	}
+	if isSharedHostsPath && !checkDiskFileOwnership(ns, cleanKey, filePath) {
+		return
+	}
+	bumpInvalidateTokenLocked(shard, tok.canonKey)
+	m.clearKeyMemoryState(ns, cleanKey)
+	if m.autoRepair.Load() {
+		_ = os.Remove(filePath)
+		_ = os.Remove(filePath + ".ext")
+	}
+}
+
+// probeDiskBodyMeta reads the file once when either Content-Encoding is unchecked (ce == "")
+// or a legacy text asset has not yet passed NUL-byte validation (needTextCheck == true).
+// When ce is already present and needTextCheck is false no file I/O happens.
+// Delegates body validation to validateOpenedCacheStream (single source of truth) and
+// distinguishes transient I/O errors (cacheStreamIOError) from proven corruption.
+func (m *Manager) probeDiskBodyMeta(cleanKey, filePath, ce string, needTextCheck bool) (string, bool, cacheStreamCheckStatus) {
+	if ce != "" && !needTextCheck {
+		return ce, true, cacheStreamOK
 	}
 	if m != nil {
 		m.ceBodyProbes.Add(1)
 	}
 	f, err := os.Open(filePath)
 	if err != nil {
-		return ce, false
+		return ce, false, cacheStreamIOError
 	}
 	defer f.Close()
-	var head [4]byte
-	n, err := io.ReadFull(f, head[:])
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return ce, false
+	var head [512]byte
+	n, rErr := io.ReadFull(f, head[:])
+	if rErr != nil && rErr != io.EOF && rErr != io.ErrUnexpectedEOF {
+		return ce, false, cacheStreamIOError
 	}
 	if n == 0 {
-		return ce, false
+		return ce, false, cacheStreamCorrupted
 	}
-	if norm, ok := NormalizeContentEncoding(head[:n], ce); ok {
-		return norm, true
+	normCE := ce
+	if ce == "" {
+		if norm, ok := NormalizeContentEncoding(head[:n], ce); ok {
+			normCE = norm
+		}
 	}
-	return ce, true
+	if !needTextCheck {
+		return normCE, true, cacheStreamOK
+	}
+	return normCE, true, validateOpenedCacheStream(strings.ToLower(cleanKey), normCE, head[:n], rErr, f)
+}
+
+func readExtContentEncodingInRoot(root *os.Root, rel string) string {
+	extBytes, err := root.ReadFile(rel + ".ext")
+	if err != nil {
+		return ""
+	}
+	meta, ok := parseExtFile(extBytes)
+	if !ok {
+		return ""
+	}
+	return meta.ContentEncoding
 }
 
 // auditEncodingTag compares the persisted Content-Encoding tag with the body magic.
@@ -3340,7 +3442,8 @@ func (m *Manager) AuditAndRepairWithProgress(progressCb func(p AuditProgress), c
 			}
 		}
 
-		isBad := walkInfo.Size() == 0 || !IsValidCacheFile(p, "", p)
+		extCE := readExtContentEncodingInRoot(root, rel)
+		isBad := walkInfo.Size() == 0 || !IsValidCacheFileWithEncoding(p, "", extCE, p)
 
 		// CE/body consistency is orthogonal to content corruption: a structurally
 		// valid asset can still carry a missing or contradictory Content-Encoding
@@ -3376,6 +3479,9 @@ func (m *Manager) AuditAndRepairWithProgress(progressCb func(p AuditProgress), c
 			m.persistMu.Unlock()
 		} else {
 			healthy++
+			if hasTextAssetExtension(cleanKey) {
+				m.markDiskMetaProbed(makeRAMKey(ns, cleanKey), rootInfo.ModTime().UnixNano(), rootInfo.Size(), "", false, true)
+			}
 		}
 		if scanned%500 == 0 {
 			emitProgress(false)

@@ -402,3 +402,387 @@ func writeBytesForTest(p string, data []byte) error {
 	return os.WriteFile(p, data, 0644)
 }
 
+func TestTextAssetNULByteRejectionAndNoFalsePositives(t *testing.T) {
+	allZeroJS := bytes.Repeat([]byte{0x00}, 359)
+	tailZeroJS := append(bytes.Repeat([]byte("define([],function(){return 1;});\n"), 40), bytes.Repeat([]byte{0x00}, 64)...)
+	nulCSS := []byte("body { color: #fff; }\x00")
+	nulJSON := []byte(`{"ok":true}` + "\x00")
+	gzipNulJS := gzipBytes(tailZeroJS)
+
+	// 1. Uncompressed and gzipped NUL-corrupted text assets must fail content/sample validation
+	if IsValidCacheContent("/assets/1798448872/js/router/arcarum3_router.js", "application/javascript", allZeroJS) {
+		t.Fatal("expected 359-byte all-zero JS to fail IsValidCacheContent")
+	}
+	if CanEarlyStream("/assets/1798448872/js/router/arcarum3_router.js", "application/javascript", allZeroJS) {
+		t.Fatal("expected 359-byte all-zero JS to fail CanEarlyStream")
+	}
+	if IsValidCacheContent("/assets/1798448872/js/large_tail_nul.js", "text/javascript", tailZeroJS) {
+		t.Fatal("expected tail-zero-padded JS (>512B) to fail IsValidCacheContent")
+	}
+	if IsValidCacheContent("/assets/1798448872/css/arcarum3/index.css", "text/css", nulCSS) {
+		t.Fatal("expected NUL-corrupted CSS to fail IsValidCacheContent")
+	}
+	if IsValidCacheContent("/assets/1798448872/data/config.json", "application/json", nulJSON) {
+		t.Fatal("expected NUL-corrupted JSON to fail IsValidCacheContent")
+	}
+	if IsValidCacheContent("/assets/1798448872/js/gzip_nul.js", "text/javascript", gzipNulJS) {
+		t.Fatal("expected gzip-compressed JS containing NUL byte to fail IsValidCacheContent")
+	}
+	if IsValidCacheContent("/assets/1798448872/data/bad.json", "application/json", []byte("<!DOCTYPE html><html>502 Bad Gateway</html>")) {
+		t.Fatal("expected HTML error page disguised as JSON to fail IsValidCacheContent")
+	}
+
+	// 2. Valid text assets (including escaped \0 / \x00 literals and UTF-8) and binary assets with 0x00 must pass
+	validEscapedJS := []byte(`define(["router/create_router"],function(){return "\\0\\x00 贤者肉鸽";});`)
+	validCSS := []byte(`.arcarum3-root { content: "\00a0"; color: #fff; }`)
+	validJSON := []byte(`{"name":"arcarum3","ok":true}`)
+	validPngWithNUL := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00")
+	validWoff2WithNUL := []byte("wOF2\x00\x01\x00\x00")
+	validWasmWithNUL := []byte("\x00asm\x01\x00\x00\x00")
+
+	if !IsValidCacheContent("/assets/1798448872/js/router/arcarum3_router.js", "text/javascript", validEscapedJS) {
+		t.Fatal("expected valid JS with escaped \\0 literal to pass IsValidCacheContent")
+	}
+	if !IsValidCacheContent("/assets/1798448872/js/router/arcarum3_router.js", "text/javascript", gzipBytes(validEscapedJS)) {
+		t.Fatal("expected valid gzipped JS to pass IsValidCacheContent")
+	}
+	if !IsValidCacheContent("/assets/1798448872/css/arcarum3/index.css", "text/css", validCSS) {
+		t.Fatal("expected valid CSS to pass IsValidCacheContent")
+	}
+	if !IsValidCacheContent("/assets/1798448872/data/config.json", "application/json", validJSON) {
+		t.Fatal("expected valid JSON to pass IsValidCacheContent")
+	}
+	if !IsValidCacheContent("/assets/img/test.png", "image/png", validPngWithNUL) {
+		t.Fatal("expected valid PNG containing 0x00 bytes to pass")
+	}
+	if !IsValidCacheContent("/assets/font/test.woff2", "font/woff2", validWoff2WithNUL) {
+		t.Fatal("expected valid WOFF2 containing 0x00 bytes to pass")
+	}
+	if !IsValidCacheContent("/assets/wasm/test.wasm", "application/wasm", validWasmWithNUL) {
+		t.Fatal("expected valid WASM containing 0x00 bytes to pass")
+	}
+
+	// 3. IsValidCacheFile must catch both full-zero and tail-zero (>512B) text files on disk
+	dir := t.TempDir()
+	allZeroFile := filepath.Join(dir, "arcarum3_router.js")
+	tailZeroFile := filepath.Join(dir, "tail_zero.js")
+	validFile := filepath.Join(dir, "valid.js")
+	if err := writeBytesForTest(allZeroFile, allZeroJS); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBytesForTest(tailZeroFile, tailZeroJS); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBytesForTest(validFile, validEscapedJS); err != nil {
+		t.Fatal(err)
+	}
+	if IsValidCacheFile("/assets/js/arcarum3_router.js", "application/javascript", allZeroFile) {
+		t.Fatal("expected all-zero JS file to fail IsValidCacheFile")
+	}
+	if IsValidCacheFile("/assets/js/tail_zero.js", "application/javascript", tailZeroFile) {
+		t.Fatal("expected tail-zero JS file (>512B) to fail IsValidCacheFile")
+	}
+	if !IsValidCacheFile("/assets/js/valid.js", "application/javascript", validFile) {
+		t.Fatal("expected valid JS file to pass IsValidCacheFile")
+	}
+}
+
+func TestLegacyVerifiedTextAssetRevalidatesAndAutoRepairsNULCorruption(t *testing.T) {
+	tempDir := t.TempDir()
+	mgr := NewManager(tempDir, 16)
+	defer mgr.Close()
+	mgr.SetAutoRepair(true)
+	if err := EnsureRootMarker(tempDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a legacy v2.7.0 .ext (Verified: true, no ValidationLevel field) for:
+	// (a) a 359-byte all-zero arcarum3_router.js,
+	// (b) a healthy JS file,
+	// (c) a healthy PNG binary file.
+	writeLegacyVerified := func(cleanKey, ct string, data []byte) string {
+		t.Helper()
+		p, ok := mgr.resolvePathWithNamespace("gbf", cleanKey)
+		if !ok {
+			t.Fatalf("resolve failed for %s", cleanKey)
+		}
+		if err := writeBytesForTest(p, data); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacyMeta := diskMeta{
+			Namespace:   "gbf",
+			ContentType: ct,
+			Version:     1,
+			Verified:    true,
+			// ValidationLevel intentionally omitted (0) to simulate pre-fix v2.7.0 cache metadata.
+			Size:      fi.Size(),
+			MTimeNano: fi.ModTime().UnixNano(),
+		}
+		if err := writeDiskExtFile(p, legacyMeta); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	corruptJSKey := "assets/1798448872/js/router/arcarum3_router.js"
+	validJSKey := "assets/1798448872/js/router/healthy_router.js"
+	validPNGKey := "assets/img/legacy_ok.png"
+
+	corruptJSPath := writeLegacyVerified(corruptJSKey, "application/javascript", bytes.Repeat([]byte{0x00}, 359))
+	validJSPath := writeLegacyVerified(validJSKey, "text/javascript", []byte("define([],function(){return 42;});"))
+	_ = writeLegacyVerified(validPNGKey, "image/png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
+
+	// Binary asset with legacy Verified=true stays immediately trusted on fast metadata path.
+	if item, src := mgr.GetMetadataWithNamespace("gbf", "/"+validPNGKey); item == nil || src != "DISK" {
+		t.Fatalf("expected legacy verified PNG to stay fast-path trusted, got item=%v src=%q", item, src)
+	}
+
+	// Legacy verified text assets must NOT bypass validation via fast metadata or OpenDiskStream:
+	// GetMetadataWithNamespace probes the body once, rejects the all-zero JS, and auto-deletes it.
+	if item, _ := mgr.GetMetadataWithNamespace("gbf", "/"+corruptJSKey); item != nil {
+		t.Fatalf("expected legacy verified all-zero JS to miss fast metadata path, got %+v", item)
+	}
+	if _, err := os.Stat(corruptJSPath); !os.IsNotExist(err) {
+		t.Fatalf("expected GetMetadataWithNamespace autoRepair to remove corrupted JS file, stat err=%v", err)
+	}
+	if _, err := os.Stat(corruptJSPath + ".ext"); !os.IsNotExist(err) {
+		t.Fatalf("expected GetMetadataWithNamespace autoRepair to remove corrupted JS .ext file, stat err=%v", err)
+	}
+
+	// Re-plant legacy verified all-zero JS: OpenDiskStream must reject it, and GetWithNamespace must
+	// reject and auto-delete both the file and its .ext.
+	_ = writeLegacyVerified(corruptJSKey, "application/javascript", bytes.Repeat([]byte{0x00}, 359))
+	if rc, _, err := mgr.OpenDiskStream("gbf", "/"+corruptJSKey); err == nil {
+		_ = rc.Close()
+		t.Fatal("expected OpenDiskStream to reject legacy un-revalidated all-zero JS")
+	}
+	if item, _ := mgr.GetWithNamespace("gbf", "/"+corruptJSKey); item != nil {
+		t.Fatalf("expected corrupted legacy JS to fail GetWithNamespace, got %+v", item)
+	}
+	if _, err := os.Stat(corruptJSPath); !os.IsNotExist(err) {
+		t.Fatalf("expected GetWithNamespace autoRepair to remove corrupted JS file, stat err=%v", err)
+	}
+	if _, err := os.Stat(corruptJSPath + ".ext"); !os.IsNotExist(err) {
+		t.Fatalf("expected GetWithNamespace autoRepair to remove corrupted JS .ext file, stat err=%v", err)
+	}
+
+	// Reading the valid legacy JS must succeed and upgrade its .ext to CurrentTextValidationLevel.
+	if item, src := mgr.GetWithNamespace("gbf", "/"+validJSKey); item == nil || src != "DISK" {
+		t.Fatalf("expected valid legacy JS to load from DISK after one-time revalidation, got item=%v src=%q", item, src)
+	}
+	extBytes, err := os.ReadFile(validJSPath + ".ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgradedMeta, ok := parseExtFile(extBytes)
+	if !ok || upgradedMeta.ValidationLevel < CurrentTextValidationLevel {
+		t.Fatalf("expected valid legacy JS .ext to upgrade ValidationLevel >= %d, got %+v", CurrentTextValidationLevel, upgradedMeta)
+	}
+
+	// AuditAndRepair must also catch and delete a freshly re-planted all-zero Tier 1 JS file.
+	_ = writeLegacyVerified(corruptJSKey, "application/javascript", bytes.Repeat([]byte{0x00}, 359))
+	res := mgr.AuditAndRepair()
+	if got := res["corrupted"].(int); got != 1 {
+		t.Fatalf("expected AuditAndRepair to detect 1 all-zero JS file, got %d (res=%v)", got, res)
+	}
+	if _, err := os.Stat(corruptJSPath); !os.IsNotExist(err) {
+		t.Fatalf("expected AuditAndRepair to remove corrupted JS file, stat err=%v", err)
+	}
+}
+
+func TestCompressedTextAssets_BrAndZstdAllowedWhileAllZeroRejected(t *testing.T) {
+	// Zstd stream containing NUL bytes (magic 28 b5 2f fd + zero bytes)
+	zstdJS := append([]byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58, 0x00, 0x00}, bytes.Repeat([]byte{0x42, 0x00}, 40)...)
+	// Brotli-like compressed stream containing NUL bytes
+	brJS := append([]byte{0x0b, 0x00, 0x80, 0x77, 0x00, 0x11}, bytes.Repeat([]byte{0xab, 0x00}, 40)...)
+	allZero := bytes.Repeat([]byte{0x00}, 359)
+
+	if !IsValidCacheContentWithEncoding("/assets/js/app.js", "application/javascript", "zstd", zstdJS) {
+		t.Fatal("expected zstd-encoded JS containing 0x00 bytes to pass validation")
+	}
+	if !IsValidCacheContentWithEncoding("/assets/js/app.js", "application/javascript", "", zstdJS) {
+		t.Fatal("expected zstd magic JS even with empty Content-Encoding to pass validation")
+	}
+	if !IsValidCacheContentWithEncoding("/assets/js/app.js", "application/javascript", "br", brJS) {
+		t.Fatal("expected br-encoded JS containing 0x00 bytes to pass validation")
+	}
+	if !CanEarlyStreamWithEncoding("/assets/js/app.js", "application/javascript", "br", brJS) {
+		t.Fatal("expected br-encoded JS prefix chunk to pass CanEarlyStreamWithEncoding")
+	}
+	if IsValidCacheContentWithEncoding("/assets/js/app.js", "application/javascript", "br", allZero) {
+		t.Fatal("expected all-zero payload declared as br to fail validation")
+	}
+	if CanEarlyStreamWithEncoding("/assets/js/app.js", "application/javascript", "br", allZero) {
+		t.Fatal("expected all-zero prefix chunk declared as br to fail CanEarlyStreamWithEncoding")
+	}
+
+	tmpDir := t.TempDir()
+	mgr := NewManager(tmpDir, 0)
+	defer mgr.Close()
+	mgr.SetAutoRepair(true)
+	if err := mgr.EnsureRootMarker(); err != nil {
+		t.Fatalf("EnsureRootMarker: %v", err)
+	}
+
+	brKey := "assets/1798448872/js/brotli_bundle.js"
+	brPath, ok := mgr.resolvePathWithNamespace("gbf", brKey)
+	if !ok {
+		t.Fatal("resolvePathWithNamespace failed")
+	}
+	if err := os.MkdirAll(filepath.Dir(brPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brPath, brJS, 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(brPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDiskExtFile(brPath, diskMeta{
+		ContentType:     "application/javascript",
+		ContentEncoding: "br",
+		Version:         1,
+		Verified:        true,
+		Size:            fi.Size(),
+		MTimeNano:       fi.ModTime().UnixNano(),
+		Namespace:       "gbf",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if item, src := mgr.GetMetadataWithNamespace("gbf", "/"+brKey); src == "" || item == nil || item.ContentEncoding != "br" {
+		t.Fatalf("expected legacy br JS metadata hit, got src=%q item=%+v", src, item)
+	}
+	if item, src := mgr.GetWithNamespace("gbf", "/"+brKey); item == nil || src == "" || !bytes.Equal(item.Data, brJS) {
+		t.Fatalf("expected legacy br JS body hit, got src=%q item=%v", src, item)
+	}
+	auditRes := mgr.AuditAndRepair()
+	if got := auditRes["corrupted"].(int); got != 0 {
+		t.Fatalf("expected AuditAndRepair to keep valid br JS intact, got corrupted=%d (res=%v)", got, auditRes)
+	}
+	if _, err := os.Stat(brPath); err != nil {
+		t.Fatalf("expected valid br JS file to remain on disk after audit, err=%v", err)
+	}
+}
+
+func TestProbeIOErrorDoesNotDelete_CommitDiskTempFileSetsVL_AndTOCTOUProtected(t *testing.T) {
+	tmpDir := t.TempDir()
+	mgr := NewManager(tmpDir, 0)
+	defer mgr.Close()
+	mgr.SetAutoRepair(true)
+	if err := mgr.EnsureRootMarker(); err != nil {
+		t.Fatalf("EnsureRootMarker: %v", err)
+	}
+
+	// 1. probeDiskBodyMeta on unreadable/non-existent path returns IOError, never Corrupted
+	_, checked, status := mgr.probeDiskBodyMeta("assets/img/missing.png", filepath.Join(tmpDir, "nope.png"), "", false)
+	if checked || status != cacheStreamIOError {
+		t.Fatalf("expected IOError on missing file, got checked=%v status=%v", checked, status)
+	}
+
+	// 2. CommitDiskTempFile must persist ValidationLevel >= CurrentTextValidationLevel and textValidated = true
+	jsKey := "assets/1798448872/js/streamed_large.js"
+	tmpFile, tmpPath, gen, err := mgr.CreateDiskTempFile("gbf", "/"+jsKey)
+	if err != nil {
+		t.Fatalf("CreateDiskTempFile: %v", err)
+	}
+	jsBody := []byte("window.__streamed = 'ok';\n")
+	if _, err := tmpFile.Write(jsBody); err != nil {
+		_ = tmpFile.Close()
+		t.Fatal(err)
+	}
+	_ = tmpFile.Close()
+	committed, ok := mgr.CommitDiskTempFile("gbf", "/"+jsKey, map[string]string{
+		"content-type": "application/javascript",
+	}, tmpPath, int64(len(jsBody)), gen)
+	if !ok || committed == nil {
+		t.Fatal("CommitDiskTempFile failed")
+	}
+	finalPath, _ := mgr.resolvePathWithNamespace("gbf", jsKey)
+	extBytes, err := os.ReadFile(finalPath + ".ext")
+	if err != nil {
+		t.Fatalf("read .ext after CommitDiskTempFile: %v", err)
+	}
+	meta, parsed := parseExtFile(extBytes)
+	if !parsed || meta.ValidationLevel < CurrentTextValidationLevel {
+		t.Fatalf("expected CommitDiskTempFile .ext ValidationLevel >= %d, got %+v", CurrentTextValidationLevel, meta)
+	}
+	probesBefore := mgr.ceBodyProbes.Load()
+	if item, src := mgr.GetMetadataWithNamespace("gbf", "/"+jsKey); src == "" || item == nil {
+		t.Fatal("expected metadata hit after CommitDiskTempFile")
+	}
+	if probesAfter := mgr.ceBodyProbes.Load(); probesAfter != probesBefore {
+		t.Fatalf("expected 0 body probes after CommitDiskTempFile, got %d", probesAfter-probesBefore)
+	}
+
+	// 3. evictCorruptedDiskMetaFile must NOT delete a freshly rewritten healthy file (TOCTOU guard)
+	shard, canonKey := mgr.tokenShardFor("gbf", jsKey)
+	shard.mu.Lock()
+	staleTok := opToken{gen: mgr.generation, seq: shard.seq, canonKey: canonKey}
+	shard.mu.Unlock()
+	fi, err := os.Stat(finalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate concurrent replacement changing size/mtime before stale eviction runs
+	newBody := []byte("window.__streamed = 'replaced-healthy';\n")
+	if err := os.WriteFile(finalPath, newBody, 0644); err != nil {
+		t.Fatal(err)
+	}
+	mgr.evictCorruptedDiskMetaFile("gbf", jsKey, finalPath, fi.ModTime().UnixNano(), fi.Size(), staleTok, false)
+	if gotBytes, err := os.ReadFile(finalPath); err != nil || !bytes.Equal(gotBytes, newBody) {
+		t.Fatalf("expected TOCTOU guard to preserve freshly replaced file, err=%v got=%q", err, string(gotBytes))
+	}
+
+	// 4. AuditAndRepair promotes healthy legacy text asset in memory so subsequent metadata lookup avoids re-probing
+	legacyKey := "assets/1798448872/js/legacy_audit_promote.js"
+	legacyPath, _ := mgr.resolvePathWithNamespace("gbf", legacyKey)
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	legacyBody := []byte("console.log('legacy-healthy');")
+	if err := os.WriteFile(legacyPath, legacyBody, 0644); err != nil {
+		t.Fatal(err)
+	}
+	lfi, err := os.Stat(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDiskExtFile(legacyPath, diskMeta{
+		ContentType: "application/javascript",
+		Version:     1,
+		Verified:    true,
+		Size:        lfi.Size(),
+		MTimeNano:   lfi.ModTime().UnixNano(),
+		Namespace:   "gbf",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed in-memory diskMeta with textValidated=false (like loading an older meta.idx)
+	mgr.setDiskMeta(makeRAMKey("gbf", legacyKey), diskMetaEntry{
+		namespace:     "gbf",
+		mtimeNano:     lfi.ModTime().UnixNano(),
+		size:          lfi.Size(),
+		contentType:   "application/javascript",
+		exists:        true,
+		hasMeta:       true,
+		verified:      true,
+		textValidated: false,
+		ceChecked:     true,
+	})
+	_ = mgr.AuditAndRepair()
+	probesBeforeAuditHit := mgr.ceBodyProbes.Load()
+	if item, src := mgr.GetMetadataWithNamespace("gbf", "/"+legacyKey); src == "" || item == nil {
+		t.Fatal("expected metadata hit after AuditAndRepair promotion")
+	}
+	if probesAfterAuditHit := mgr.ceBodyProbes.Load(); probesAfterAuditHit != probesBeforeAuditHit {
+		t.Fatalf("expected 0 body probes after AuditAndRepair promoted textValidated, got %d", probesAfterAuditHit-probesBeforeAuditHit)
+	}
+}
+
+

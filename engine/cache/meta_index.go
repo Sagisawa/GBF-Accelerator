@@ -19,11 +19,12 @@ import (
 const MetaIndexFileName = ".gbf_meta_index.v1"
 
 const (
-	MetaIndexVersion1         = 1
-	MetaIndexVersion2         = 2
-	FlagMetaIndexComplete     = 1 << 0
-	metaIndexEntryFlagCECheck = byte(1 << 3)
-	metaIndexMinFlushInterval = 30 * time.Second
+	MetaIndexVersion1               = 1
+	MetaIndexVersion2               = 2
+	FlagMetaIndexComplete           = 1 << 0
+	metaIndexEntryFlagCECheck       = byte(1 << 3)
+	metaIndexEntryFlagTextValidated = byte(1 << 4)
+	metaIndexMinFlushInterval       = 30 * time.Second
 )
 
 var metaIndexMagic = [8]byte{'G', 'B', 'F', 'I', 'D', 'X', '0', '1'}
@@ -211,6 +212,7 @@ func (m *Manager) loadMetaIndexFromBase(base string, expectedGen uint64) int {
 				exists:          entryFlags&1 != 0,
 				hasMeta:         entryFlags&2 != 0,
 				verified:        entryFlags&4 != 0,
+				textValidated:   entryFlags&metaIndexEntryFlagTextValidated != 0,
 				ceChecked:       entryFlags&metaIndexEntryFlagCECheck != 0,
 			},
 		})
@@ -370,6 +372,9 @@ func (m *Manager) saveMetaIndex(blocking bool) error {
 		}
 		if item.val.ceChecked {
 			flags |= metaIndexEntryFlagCECheck
+		}
+		if item.val.textValidated {
+			flags |= metaIndexEntryFlagTextValidated
 		}
 		_ = buf.WriteByte(flags)
 	}
@@ -615,6 +620,7 @@ func (m *Manager) BackfillMetaIndex(fg ForegroundWaiter, cancelCh <-chan struct{
 				exists:          true,
 				hasMeta:         true,
 				verified:        true,
+				textValidated:   meta.ValidationLevel >= CurrentTextValidationLevel,
 				ceChecked:       meta.ContentEncoding != "",
 			}
 			added++

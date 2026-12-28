@@ -11,7 +11,98 @@ import (
 var nonHtmlExts = []string{
 	".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".wav", ".webm",
 	".ogg", ".m4a",
-	".js", ".css", ".wasm", ".woff", ".woff2", ".ttf", ".otf", ".mp4",
+	".js", ".mjs", ".cjs", ".css", ".json", ".wasm", ".woff", ".woff2", ".ttf", ".otf", ".mp4",
+}
+
+func hasSuffixFoldASCII(s, lowerSuffix string) bool {
+	if len(s) < len(lowerSuffix) {
+		return false
+	}
+	tail := s[len(s)-len(lowerSuffix):]
+	for i := 0; i < len(lowerSuffix); i++ {
+		c := tail[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerSuffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// hasTextAssetExtension reports whether path refers to a cached text-based asset
+// (.js/.mjs/.cjs/.css/.json) whose valid uncompressed payload must never contain
+// raw NUL (0x00) bytes. Case-insensitive, O(1), and zero-allocation.
+func hasTextAssetExtension(path string) bool {
+	return hasSuffixFoldASCII(path, ".js") ||
+		hasSuffixFoldASCII(path, ".mjs") ||
+		hasSuffixFoldASCII(path, ".cjs") ||
+		hasSuffixFoldASCII(path, ".css") ||
+		hasSuffixFoldASCII(path, ".json")
+}
+
+// isTextAssetExtension reports whether cleanLower refers to a cached text-based asset
+// whose valid payload must never contain raw NUL (0x00) bytes.
+func isTextAssetExtension(cleanLower string) bool {
+	return hasTextAssetExtension(cleanLower)
+}
+
+func containsNULByte(data []byte) bool {
+	return bytes.IndexByte(data, 0x00) >= 0
+}
+
+func isAllZero(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	for _, b := range data {
+		if b != 0x00 {
+			return false
+		}
+	}
+	return true
+}
+
+func isZstdMagic(data []byte) bool {
+	return len(data) >= 4 && data[0] == 0x28 && data[1] == 0xb5 && data[2] == 0x2f && data[3] == 0xfd
+}
+
+func isOpaqueCompressedEncoding(contentEncoding string) bool {
+	ce := strings.ToLower(strings.TrimSpace(contentEncoding))
+	return ce != "" && ce != "identity" && ce != "gzip"
+}
+
+func readerContainsNULByte(r io.Reader) (bool, error) {
+	var chunk [8192]byte
+	for {
+		n, err := r.Read(chunk[:])
+		if n > 0 && containsNULByte(chunk[:n]) {
+			return true, nil
+		}
+		if err == io.EOF {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+func readerIsAllZero(r io.Reader) (bool, error) {
+	var chunk [8192]byte
+	for {
+		n, err := r.Read(chunk[:])
+		if n > 0 && !isAllZero(chunk[:n]) {
+			return false, nil
+		}
+		if err == io.EOF {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
 }
 
 func isAssetExtension(cleanLower string) bool {
@@ -136,8 +227,13 @@ func validateCompleteGzipStream(cleanLower string, r io.Reader) bool {
 		_ = gr.Close()
 		return false
 	}
+	isText := isTextAssetExtension(cleanLower)
 	if isAssetExtension(cleanLower) {
 		sample := buf[:n]
+		if isText && containsNULByte(sample) {
+			_ = gr.Close()
+			return false
+		}
 		sampleLower := bytes.TrimSpace(bytes.ToLower(sample))
 		if isHTMLContent(sampleLower) {
 			_ = gr.Close()
@@ -148,7 +244,13 @@ func validateCompleteGzipStream(cleanLower string, r io.Reader) bool {
 			return false
 		}
 	}
-	if _, copyErr := io.Copy(io.Discard, gr); copyErr != nil {
+	if isText {
+		hasNUL, scanErr := readerContainsNULByte(gr)
+		if scanErr != nil || hasNUL {
+			_ = gr.Close()
+			return false
+		}
+	} else if _, copyErr := io.Copy(io.Discard, gr); copyErr != nil {
 		_ = gr.Close()
 		return false
 	}
@@ -162,6 +264,13 @@ func validateCompleteGzipStream(cleanLower string, r io.Reader) bool {
 // For gzip-compressed data, it verifies decompression, non-truncation, CRC32/ISIZE checksums,
 // HTML rejection, and inner magic bytes.
 func IsValidCacheContent(cleanPath, contentType string, data []byte) bool {
+	return IsValidCacheContentWithEncoding(cleanPath, contentType, "", data)
+}
+
+// IsValidCacheContentWithEncoding validates a complete asset payload in memory while respecting
+// non-gzip compressed Content-Encoding (such as br/zstd/deflate) so compressed bitstreams that
+// legitimately contain 0x00 bytes are never false-positived as corrupted plaintext.
+func IsValidCacheContentWithEncoding(cleanPath, contentType, contentEncoding string, data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
@@ -175,8 +284,16 @@ func IsValidCacheContent(cleanPath, contentType string, data []byte) bool {
 		return validateCompleteGzipStream(cleanLower, bytes.NewReader(data))
 	}
 
+	if isZstdMagic(data) || isOpaqueCompressedEncoding(contentEncoding) {
+		return !isAllZero(data)
+	}
+
 	if !isAssetExtension(cleanLower) {
 		return true
+	}
+
+	if isTextAssetExtension(cleanLower) && containsNULByte(data) {
+		return false
 	}
 
 	sample := data
@@ -195,8 +312,14 @@ func IsValidCacheContent(cleanPath, contentType string, data []byte) bool {
 // IsValidCacheSample validates either a complete payload (isComplete=true) or a streaming
 // prefix sample (isComplete=false) that may be lawfully truncated at a chunk boundary.
 func IsValidCacheSample(cleanPath, contentType string, sample []byte, isComplete bool) bool {
+	return IsValidCacheSampleWithEncoding(cleanPath, contentType, "", sample, isComplete)
+}
+
+// IsValidCacheSampleWithEncoding validates a complete payload or streaming prefix sample
+// while respecting non-gzip Content-Encoding (br/zstd/deflate).
+func IsValidCacheSampleWithEncoding(cleanPath, contentType, contentEncoding string, sample []byte, isComplete bool) bool {
 	if isComplete {
-		return IsValidCacheContent(cleanPath, contentType, sample)
+		return IsValidCacheContentWithEncoding(cleanPath, contentType, contentEncoding, sample)
 	}
 	if len(sample) == 0 {
 		return false
@@ -239,6 +362,9 @@ func IsValidCacheSample(cleanPath, contentType string, sample []byte, isComplete
 			return false
 		}
 		decomp := buf[:n]
+		if isTextAssetExtension(cleanLower) && containsNULByte(decomp) {
+			return false
+		}
 		decompLower := bytes.TrimSpace(bytes.ToLower(decomp))
 		if isHTMLContent(decompLower) {
 			return false
@@ -247,6 +373,14 @@ func IsValidCacheSample(cleanPath, contentType string, sample []byte, isComplete
 			return false
 		}
 		return checkMagicBytes(cleanLower, decomp)
+	}
+
+	if isZstdMagic(sample) || isOpaqueCompressedEncoding(contentEncoding) {
+		return !(len(sample) >= 16 && isAllZero(sample))
+	}
+
+	if isTextAssetExtension(cleanLower) && containsNULByte(sample) {
+		return false
 	}
 
 	chunk := sample
@@ -262,10 +396,86 @@ func IsValidCacheSample(cleanPath, contentType string, sample []byte, isComplete
 }
 
 // IsValidCacheFile validates a cached asset file on disk.
-// For uncompressed files it reads only the first 512 bytes; for gzip-compressed files
-// it streams the file through gzip.Reader so large headers/dictionaries do not cause
-// false-positive magic-byte rejections while truncation and checksum errors are caught.
+// For uncompressed binary files it reads only the first 512 bytes; for uncompressed text assets
+// it streams the file to reject NUL-corrupted payloads; for gzip-compressed files it streams
+// through gzip.Reader so truncation, checksum errors, and decompressed NUL bytes are caught.
 func IsValidCacheFile(cleanPath, contentType, filePath string) bool {
+	return IsValidCacheFileWithEncoding(cleanPath, contentType, "", filePath)
+}
+
+type cacheStreamCheckStatus uint8
+
+const (
+	cacheStreamOK cacheStreamCheckStatus = iota
+	cacheStreamIOError
+	cacheStreamCorrupted
+)
+
+// validateOpenedCacheStream validates an already-opened asset stream from its leading
+// header bytes and remaining reader. Single source of truth shared by
+// IsValidCacheFileWithEncoding and Manager.probeDiskBodyMeta.
+func validateOpenedCacheStream(
+	cleanLower, contentEncoding string,
+	head []byte,
+	headerReadErr error,
+	rest io.Reader,
+) cacheStreamCheckStatus {
+	if len(head) == 0 {
+		return cacheStreamCorrupted
+	}
+	if len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b {
+		if !validateCompleteGzipStream(cleanLower, io.MultiReader(bytes.NewReader(head), rest)) {
+			return cacheStreamCorrupted
+		}
+		return cacheStreamOK
+	}
+	if isZstdMagic(head) || isOpaqueCompressedEncoding(contentEncoding) {
+		if !isAllZero(head) {
+			return cacheStreamOK
+		}
+		if headerReadErr != nil {
+			// Entire file fit in head and was all zero bytes.
+			return cacheStreamCorrupted
+		}
+		allZeroRest, scanErr := readerIsAllZero(rest)
+		if scanErr != nil {
+			return cacheStreamIOError
+		}
+		if allZeroRest {
+			return cacheStreamCorrupted
+		}
+		return cacheStreamOK
+	}
+	if !isAssetExtension(cleanLower) {
+		return cacheStreamOK
+	}
+	if isTextAssetExtension(cleanLower) {
+		if containsNULByte(head) {
+			return cacheStreamCorrupted
+		}
+		if headerReadErr == nil {
+			hasNUL, scanErr := readerContainsNULByte(rest)
+			if scanErr != nil {
+				return cacheStreamIOError
+			}
+			if hasNUL {
+				return cacheStreamCorrupted
+			}
+		}
+	}
+	sampleLower := bytes.TrimSpace(bytes.ToLower(head))
+	if isHTMLContent(sampleLower) {
+		return cacheStreamCorrupted
+	}
+	if !checkMagicBytes(cleanLower, head) {
+		return cacheStreamCorrupted
+	}
+	return cacheStreamOK
+}
+
+// IsValidCacheFileWithEncoding validates a cached asset file on disk while respecting
+// non-gzip compressed Content-Encoding (br/zstd/deflate).
+func IsValidCacheFileWithEncoding(cleanPath, contentType, contentEncoding, filePath string) bool {
 	if strings.Contains(strings.ToLower(contentType), "text/html") {
 		return false
 	}
@@ -286,21 +496,7 @@ func IsValidCacheFile(cleanPath, contentType, filePath string) bool {
 		return false
 	}
 
-	cleanLower := strings.ToLower(cleanPath)
-	if n >= 2 && header[0] == 0x1f && header[1] == 0x8b {
-		return validateCompleteGzipStream(cleanLower, io.MultiReader(bytes.NewReader(header[:n]), f))
-	}
-
-	if !isAssetExtension(cleanLower) {
-		return true
-	}
-
-	sample := header[:n]
-	sampleLower := bytes.TrimSpace(bytes.ToLower(sample))
-	if isHTMLContent(sampleLower) {
-		return false
-	}
-	return checkMagicBytes(cleanLower, sample)
+	return validateOpenedCacheStream(strings.ToLower(cleanPath), contentEncoding, header[:n], rErr, f) == cacheStreamOK
 }
 
 // CanEarlyStream performs fast-rejection check on the first chunk of an asset stream.
@@ -309,4 +505,9 @@ func IsValidCacheFile(cleanPath, contentType, filePath string) bool {
 // it returns false so the proxy can fall back to the conservative batch read path.
 func CanEarlyStream(cleanPath, contentType string, chunk []byte) bool {
 	return IsValidCacheSample(cleanPath, contentType, chunk, false)
+}
+
+// CanEarlyStreamWithEncoding is the encoding-aware counterpart to CanEarlyStream.
+func CanEarlyStreamWithEncoding(cleanPath, contentType, contentEncoding string, chunk []byte) bool {
+	return IsValidCacheSampleWithEncoding(cleanPath, contentType, contentEncoding, chunk, false)
 }
