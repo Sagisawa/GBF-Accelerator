@@ -228,7 +228,7 @@
      go vet ./...
      ```
    - 涉及并发、Listener、配置事务时: `go test -race -count=1 ./...`;
-   - 涉及 Web 控制台时: 必须依次完成 `(cd web && npm test)` 前端单测、前端构建并将产物同步至 `engine/ui/dist` 再编译 Go 程序；完整发行构建与 Universal 2 合成仅在有发布需求时执行，日常开发无需执行发行包制作流程；
+   - 涉及 Web 控制台时: 必须依次完成 `(cd web && npm test)` 前端单测、前端构建并将产物同步至 `engine/ui/dist` 再编译 Go 程序；完整发行构建与 Universal 2 合成仅在有发布需求时执行，日常开发无需执行发行包制作流程；外部贡献者 PR 仅需提交源码与测试，勿提交预编译压缩产物 `web/dist/` 与 `engine/ui/dist/`，待源码审定合入后由维护者统一重建并同步；
    - 涉及跨平台逻辑时: 验证 `windows/amd64`, `linux/amd64`, `darwin/amd64`, `darwin/arm64` 编译;
    - **报告真实性**: 环境受限无法执行项 (如 Windows 缺少 CGO 运行 `-race`) 须注明 `Race detector 未执行`, 严禁虚报; 旧 Python 测试已移除, 严禁引用。
 5. **Diff 自检核对 (Self-Review via Diff)**: 运行 `git diff` 逐行审查所有变动行, 确认未引入非预期副作用与违规代码。
