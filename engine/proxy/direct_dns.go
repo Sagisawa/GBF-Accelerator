@@ -6,6 +6,7 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"gbf-proxy/config"
@@ -14,6 +15,8 @@ import (
 const (
 	directDNSTimeout = 1500 * time.Millisecond
 	firstDNSAttempt  = 700 * time.Millisecond
+	dnsFailureLimit  = 3
+	dnsCooldown      = 30 * time.Second
 )
 
 type dnsLookup func(context.Context, string) ([]net.IP, error)
@@ -22,6 +25,49 @@ type directResolver struct {
 	server   string
 	ipv4Only bool
 	cache    *dnsCache
+	health   resolverHealth
+}
+
+// Count completed lookups, not individual families, retries or cache waiters.
+// After a cooldown only one host probes the resolver; the rest use the OS.
+type resolverHealth struct {
+	mu         sync.Mutex
+	failures   int
+	until      time.Time
+	probing    bool
+	generation uint64
+}
+
+func (h *resolverHealth) begin(now time.Time) (uint64, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.probing || now.Before(h.until) {
+		return 0, false
+	}
+	h.probing = !h.until.IsZero()
+	return h.generation, true
+}
+
+func (h *resolverHealth) finish(generation uint64, now time.Time, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if generation != h.generation {
+		return // Late completion from before the cooldown.
+	}
+	h.probing = false
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	if err == nil {
+		h.failures = 0
+		h.until = time.Time{}
+		return
+	}
+	h.failures++
+	if h.failures >= dnsFailureLimit {
+		h.generation++
+		h.until = now.Add(dnsCooldown)
+	}
 }
 
 // A transport owns the complete policy. Never reuse a retired cache or
@@ -41,7 +87,10 @@ func directResolverFor(c *config.Config, previous *upstreamClients) *directResol
 			return r
 		}
 	}
-	return &directResolver{server, ipv4, newDNSCacheWithSWR(defaultDNSCacheTTL, defaultDNSCacheHardTTL, defaultDNSCacheMaxEntries)}
+	return &directResolver{
+		server: server, ipv4Only: ipv4,
+		cache: newDNSCacheWithSWR(defaultDNSCacheTTL, defaultDNSCacheHardTTL, defaultDNSCacheMaxEntries),
+	}
 }
 
 // Match only known GBF shards, not arbitrary subdomains of the CDN.
@@ -51,25 +100,75 @@ func directDNSTarget(host, port string) bool {
 	return port == "443" && (host == "game.granbluefantasy.jp" || directDNSAssets.MatchString(host))
 }
 
+// net.Resolver may try the next OS server after REFUSED. Remember only the
+// response code so our single-server guard doesn't turn a refusal into a
+// timeout. The standard resolver still validates and parses every answer.
+type dnsUDPReply struct {
+	*net.UDPConn
+	code *byte
+}
+
+func (c *dnsUDPReply) Read(b []byte) (int, error) {
+	n, err := c.UDPConn.Read(b)
+	*c.code = 0
+	if n >= 12 && b[2]&0x80 != 0 {
+		*c.code = b[3] & 0x0f
+	}
+	return n, err
+}
+
+type dnsTCPReply struct {
+	net.Conn
+	code   *byte
+	prefix [6]byte // Two-byte length, transaction ID and flags.
+	used   int
+}
+
+func (c *dnsTCPReply) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.used += copy(c.prefix[c.used:], b[:n])
+	if c.used == len(c.prefix) && c.prefix[4]&0x80 != 0 {
+		*c.code = c.prefix[5] & 0x0f
+	}
+	return n, err
+}
+
 // Keep each family and attempt independent. Never iterate through the OS
 // server list. Permit a TCP exchange for truncated UDP responses.
 func lookupFamily(ctx context.Context, server, host, family string) ([]net.IP, error) {
+	return lookupFamilyAt(ctx, net.JoinHostPort(server, "53"), host, family)
+}
+
+func lookupFamilyAt(ctx context.Context, address, host, family string) ([]net.IP, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var udp, tcp bool
+	var code byte
 	r := net.Resolver{PreferGo: true, Dial: func(_ context.Context, network, _ string) (net.Conn, error) {
 		if network == "udp" && !udp {
 			udp = true
 		} else if network == "tcp" && !tcp {
 			tcp = true
 		} else {
-			return nil, context.DeadlineExceeded
+			switch code {
+			case 5: // REFUSED
+				return nil, errors.New("specified DNS refused query")
+			case 0, 2: // No reply / transport failure, or SERVFAIL.
+				return nil, &net.DNSError{Err: "temporary DNS failure", IsTemporary: true}
+			default:
+				return nil, errors.New("specified DNS rejected query")
+			}
 		}
-		c, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(server, "53"))
-		if err == nil {
-			context.AfterFunc(ctx, func() { _ = c.Close() })
+		code = 0
+		c, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
 		}
-		return c, err
+		context.AfterFunc(ctx, func() { _ = c.Close() })
+		if packet, ok := c.(*net.UDPConn); ok {
+			return &dnsUDPReply{packet, &code}, nil
+		}
+		return &dnsTCPReply{Conn: c, code: &code}, nil
 	}}
 	return r.LookupIP(ctx, family, host+".")
 }
@@ -80,12 +179,17 @@ func (r *directResolver) lookup(ctx context.Context, host string) ([]net.IP, err
 	return r.lookupWith(ctx, host, lookupFamily)
 }
 
-func (r *directResolver) lookupWith(ctx context.Context, host string, query func(context.Context, string, string, string) ([]net.IP, error)) ([]net.IP, error) {
+func (r *directResolver) lookupWith(parent context.Context, host string, query func(context.Context, string, string, string) ([]net.IP, error)) ([]net.IP, error) {
+	// Do not pass the HTTP request's DNS and Connect hooks into the resolver
+	// or its port-53 sockets. Only deadlines and cancellation cross this boundary.
+	ctx, cancel := isolatedDNSContext(parent)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if r.ipv4Only {
 		return query(ctx, r.server, host, "ip4")
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	type result struct {
 		ips []net.IP
 		err error
@@ -125,6 +229,21 @@ func (r *directResolver) lookupWith(ctx context.Context, host string, query func
 		return answers, nil
 	}
 	return nil, failure
+}
+
+func isolatedDNSContext(parent context.Context) (context.Context, context.CancelFunc) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if deadline, ok := parent.Deadline(); ok {
+		ctx, cancel = context.WithDeadline(context.Background(), deadline)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
+	stop := context.AfterFunc(parent, cancel)
+	if parent.Err() != nil {
+		cancel()
+	}
+	return ctx, func() { stop(); cancel() }
 }
 
 func temporaryDNS(err error) bool {
@@ -196,15 +315,19 @@ func specifiedOrSystem(ctx context.Context, host string, specified, system dnsLo
 func (r *directResolver) resolve(ctx context.Context, host string, once, system dnsLookup) ([]net.IP, error) {
 	return specifiedOrSystem(ctx, host, func(ctx context.Context, name string) ([]net.IP, error) {
 		return r.cache.lookup(ctx, name, func(lookupCtx context.Context, key string) ([]net.IP, error) {
+			generation, ok := r.health.begin(time.Now())
+			if !ok {
+				return nil, errors.New("specified DNS cooling down")
+			}
 			ips, _, err := queryWithRetry(lookupCtx, key, once)
-			if err != nil {
-				return nil, err
+			if err == nil {
+				ips = publicAnswers(ips, r.ipv4Only)
+				if len(ips) == 0 {
+					err = &net.DNSError{Name: key, Err: "no usable public addresses"}
+				}
 			}
-			valid := publicAnswers(ips, r.ipv4Only)
-			if len(valid) == 0 {
-				return nil, &net.DNSError{Name: key, Err: "no usable public addresses"}
-			}
-			return valid, nil
+			r.health.finish(generation, time.Now(), err)
+			return ips, err
 		})
 	}, system)
 }

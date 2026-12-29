@@ -268,6 +268,7 @@ export const en: TranslationSchema = {
       "dnsSpecify": "Use a specific DNS for direct connections",
       "dnsDefault": "Using system DNS. Choose a resolver and save to apply.",
       "dnsActive": "Direct DNS setting · {server} · {mode}",
+      "dnsCompatibility": "Use only for direct Internet access from this device. With a commercial game accelerator or a TUN proxy, leave this off and use system DNS.",
       "dnsServer": "DNS resolver",
       "dnsCustom": "Custom IP",
       "dnsAddress": "Public IP address without a port",

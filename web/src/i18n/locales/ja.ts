@@ -268,6 +268,7 @@ export const ja: TranslationSchema = {
       "dnsSpecify": "直結用 DNS を指定",
       "dnsDefault": "現在はシステム DNS を使用中です。サーバーを選んで保存してください。",
       "dnsActive": "直結用 DNS 設定 · {server} · {mode}",
+      "dnsCompatibility": "この端末からインターネットに直接接続する場合にのみ使用してください。市販のゲーム用アクセラレーターや TUN プロキシを使う場合は、オフのままシステム DNS を使用してください。",
       "dnsServer": "DNS サーバー",
       "dnsCustom": "IP を指定",
       "dnsAddress": "公開 IP アドレス（ポートなし）",

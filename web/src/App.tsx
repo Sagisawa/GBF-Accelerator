@@ -47,7 +47,7 @@ import { AndroidPatchPanel } from './components/AndroidPatchPanel'
 import { HeaderCockpit } from './components/layout/HeaderCockpit'
 import { CacheCard } from './components/dashboard/CacheCard'
 import { UpstreamCard } from './components/dashboard/UpstreamCard'
-import type { DNSSettings } from './components/dashboard/DirectDNSSettings'
+import type { SaveDNSSettings } from './components/dashboard/DirectDNSSettings'
 import { NetworkCertCard } from './components/dashboard/NetworkCertCard'
 import { OptimizationCard } from './components/dashboard/OptimizationCard'
 import { TelemetryPanel } from './components/dashboard/TelemetryPanel'
@@ -573,11 +573,13 @@ export const App: React.FC = () => {
       }
     })
   }
-  const handleDirectDNS = (patch: DNSSettings) =>
+  const handleDirectDNS: SaveDNSSettings = (patch, onSaved) =>
     runConfigAction('direct-dns', async () => {
       try {
         const result = await applyConfig(patch)
         setConfig(prev => ({ ...prev, ...(result.config ?? patch) }))
+        // An equivalent IPv6 spelling can normalize back to the same editor key.
+        onSaved?.(result.config?.direct_dns_server ?? patch.direct_dns_server)
         showToast(t('cards.upstream.' + (patch.direct_dns_server ? 'dnsSaved' : 'dnsReset')), 'success')
         loadState()
       } catch (e: any) {

@@ -266,6 +266,7 @@ export const zh = {
       "dnsSpecify": "指定直连 DNS",
       "dnsDefault": "当前使用系统 DNS。开启后可选择服务商，保存后生效。",
       "dnsActive": "直连设置为 {server} · {mode}",
+      "dnsCompatibility": "仅适用于本机直接连接公网。使用商业网游加速器或 TUN 代理时，请保持关闭，使用系统 DNS。",
       "dnsServer": "DNS 服务商",
       "dnsCustom": "自定义 IP",
       "dnsAddress": "公网 IP 地址（不含端口）",
