@@ -47,6 +47,7 @@ import { AndroidPatchPanel } from './components/AndroidPatchPanel'
 import { HeaderCockpit } from './components/layout/HeaderCockpit'
 import { CacheCard } from './components/dashboard/CacheCard'
 import { UpstreamCard } from './components/dashboard/UpstreamCard'
+import type { SaveDNSSettings } from './components/dashboard/DirectDNSSettings'
 import { NetworkCertCard } from './components/dashboard/NetworkCertCard'
 import { OptimizationCard } from './components/dashboard/OptimizationCard'
 import { TelemetryPanel } from './components/dashboard/TelemetryPanel'
@@ -572,6 +573,21 @@ export const App: React.FC = () => {
       }
     })
   }
+  const handleDirectDNS: SaveDNSSettings = (patch, onSaved) =>
+    runConfigAction('direct-dns', async () => {
+      try {
+        const result = await applyConfig(patch)
+        setConfig(prev => ({ ...prev, ...(result.config ?? patch) }))
+        // An equivalent IPv6 spelling can normalize back to the same editor key.
+        onSaved?.(result.config?.direct_dns_server ?? patch.direct_dns_server)
+        showToast(t('cards.upstream.' + (patch.direct_dns_server ? 'dnsSaved' : 'dnsReset')), 'success')
+        loadState()
+      } catch (e: any) {
+        showToast(e.message === 'invalid direct_dns_server' ? t('cards.upstream.dnsInvalid')
+          : t('cards.upstream.dnsFailed', { error: e.message }), 'error')
+      }
+    })
+
   // Toggle Shimakaze Mode
   const handleToggleShimakaze = async () => {
     const current = Boolean(config.shimakaze_mode ?? false)
@@ -1416,6 +1432,9 @@ export const App: React.FC = () => {
                       onProbeBackupUpstream={handleProbeBackupUpstream}
                       onSaveFailover={handleSaveFailover}
                       onToggleDirect={handleToggleDirect}
+                      dnsServer={config.direct_dns_server ?? status?.direct_dns_server ?? ''}
+                      dnsIPv4Only={Boolean(config.direct_dns_ipv4_only ?? status?.direct_dns_ipv4_only)}
+                      onDirectDNS={handleDirectDNS}
                       onToggleShimakaze={handleToggleShimakaze}
                       onSavePort={handleSavePort}
                       onResetPort={handleResetPort}

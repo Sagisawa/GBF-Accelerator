@@ -30,6 +30,8 @@ type Config struct {
 	UpstreamFailoverAutoRecover         bool    `json:"upstream_failover_auto_recover"`
 	UpstreamFailoverNotification        bool    `json:"upstream_failover_notification"`
 	DirectMode                          bool    `json:"direct_mode"`
+	DirectDNSServer                     string  `json:"direct_dns_server"`
+	DirectDNSIPv4Only                   bool    `json:"direct_dns_ipv4_only"`
 	CacheDir                            string  `json:"cache_dir"`
 	CleanZombies                        bool    `json:"clean_zombies"`
 	AutoSystemProxy                     bool    `json:"auto_system_proxy"`
@@ -278,6 +280,13 @@ func (m *Manager) Load(cfgPath string) error {
 	}
 	if _, ok := present["direct_mode"]; ok {
 		m.cfg.DirectMode = loaded.DirectMode
+	}
+	if _, ok := present["direct_dns_server"]; ok {
+		m.cfg.DirectDNSServer, m.cfg.DirectDNSIPv4Only = "", false
+		if server, valid := ParseDNSServer(loaded.DirectDNSServer); valid {
+			m.cfg.DirectDNSServer = server
+			m.cfg.DirectDNSIPv4Only = server != "" && loaded.DirectDNSIPv4Only
+		}
 	}
 	if loaded.CacheDir != "" {
 		m.cfg.CacheDir = NormalizeCacheDir(loaded.CacheDir)

@@ -679,7 +679,7 @@ html.dark .text-indigo-700 {
 /* Form Controls & Code / Shortcuts */
 html.dark input[type="text"]:not(.ui-input),
 html.dark input[type="number"]:not(.ui-input),
-html.dark select,
+html.dark select:not(.direct-dns-input),
 html.dark textarea {
   background-color: #0f172a !important;
   color: #f8fafc !important;

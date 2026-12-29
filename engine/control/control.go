@@ -1015,6 +1015,8 @@ func (c *ControlServer) getRuntimeStatus() map[string]interface{} {
 		"asset_upstream_proxy":           cfg.AssetUpstreamProxy,
 		"effective_asset_upstream_proxy": cfg.GetEffectiveAssetUpstreamProxy(),
 		"direct_mode":                    cfg.DirectMode,
+		"direct_dns_server":              cfg.DirectDNSServer,
+		"direct_dns_ipv4_only":           cfg.DirectDNSIPv4Only,
 		"allow_lan":                      cfg.AllowLAN,
 		"lan_ip":                         lanIP,
 		"system_proxy_enabled":           sysproxy.IsPACProxyEnabled(cfg.ListenPort),
@@ -1219,6 +1221,26 @@ func (c *ControlServer) handleApplyConfig(w http.ResponseWriter, req *http.Reque
 	}
 	if val, ok := patch["direct_mode"].(bool); ok {
 		candidate.DirectMode = val
+	}
+	if raw, exists := patch["direct_dns_server"]; exists {
+		value, ok := raw.(string)
+		server, valid := config.ParseDNSServer(value)
+		if !ok || !valid {
+			c.sendJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid direct_dns_server"})
+			return
+		}
+		candidate.DirectDNSServer = server
+	}
+	if raw, exists := patch["direct_dns_ipv4_only"]; exists {
+		value, ok := raw.(bool)
+		if !ok {
+			c.sendJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid direct_dns_ipv4_only"})
+			return
+		}
+		candidate.DirectDNSIPv4Only = value
+	}
+	if candidate.DirectDNSServer == "" {
+		candidate.DirectDNSIPv4Only = false
 	}
 	if val, ok := patch["verify_upstream_tls"].(bool); ok {
 		candidate.VerifyUpstreamTLS = val

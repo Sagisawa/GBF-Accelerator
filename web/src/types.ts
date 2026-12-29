@@ -12,6 +12,8 @@ export interface RuntimeStatus {
   asset_upstream_proxy?: string;
   effective_asset_upstream_proxy?: string;
   direct_mode: boolean;
+  direct_dns_server?: string;
+  direct_dns_ipv4_only?: boolean;
   allow_lan: boolean;
   lan_ip?: string | null;
   ca_installed?: boolean;
