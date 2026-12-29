@@ -178,3 +178,37 @@ func TestDirectDNSCooldownRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectDNSAAAAFirstPreservesIPv4Fallback(t *testing.T) {
+	r := directResolver{server: "1.1.1.1"}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	ips, err := r.lookupWith(ctx, dnsGameHost, func(ctx context.Context, _, _, family string) ([]net.IP, error) {
+		if family == "ip6" {
+			return []net.IP{net.ParseIP("2001:db8::1")}, nil
+		}
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return []net.IP{net.ParseIP("192.0.2.1")}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatalf("lookup failed: %v", err)
+	}
+	var hasV4, hasV6 bool
+	for _, ip := range ips {
+		if ip.String() == "192.0.2.1" {
+			hasV4 = true
+		}
+		if ip.String() == "2001:db8::1" {
+			hasV6 = true
+		}
+	}
+	if !hasV4 || !hasV6 || len(ips) != 2 {
+		t.Fatalf("expected both IPv6 and IPv4 fallback, got %v", ips)
+	}
+}

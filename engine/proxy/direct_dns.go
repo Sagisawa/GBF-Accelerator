@@ -191,19 +191,26 @@ func (r *directResolver) lookupWith(parent context.Context, host string, query f
 		return query(ctx, r.server, host, "ip4")
 	}
 	type result struct {
-		ips []net.IP
-		err error
+		family string
+		ips    []net.IP
+		err    error
 	}
 	ch := make(chan result, 2)
 	for _, family := range []string{"ip4", "ip6"} {
 		go func() {
 			ips, err := query(ctx, r.server, host, family)
-			ch <- result{publicAnswers(ips, false), err}
+			ch <- result{family, publicAnswers(ips, false), err}
 		}()
 	}
 	var answers []net.IP
 	var failure error
+	var graceTimer *time.Timer
 	var grace <-chan time.Time
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
 	for range 2 {
 		select {
 		case <-ctx.Done():
@@ -216,8 +223,12 @@ func (r *directResolver) lookupWith(parent context.Context, host string, query f
 			return answers, nil
 		case a := <-ch:
 			if len(a.ips) > 0 && a.err == nil {
-				if len(answers) == 0 {
-					grace = time.After(50 * time.Millisecond)
+				// Only start the 50ms cutoff once IPv4 has answered; if AAAA arrives
+				// first, preserve the pending A lookup so IPv4-only networks keep a
+				// reachable fallback instead of caching an IPv6-only slice.
+				if a.family == "ip4" && len(answers) == 0 {
+					graceTimer = time.NewTimer(50 * time.Millisecond)
+					grace = graceTimer.C
 				}
 				answers = append(answers, a.ips...)
 			} else if failure == nil || temporaryDNS(a.err) {
