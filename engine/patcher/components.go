@@ -963,11 +963,6 @@ func FindOrFetchHostApp(ctx context.Context, toolsDir string, exeDir string) (st
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 15*time.Minute)
-		defer cancel()
-	}
 	if err := os.MkdirAll(toolsDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create tools directory: %w", err)
 	}
@@ -1040,14 +1035,6 @@ func FetchCanonicalModule(ctx context.Context, toolsDir string) (string, error) 
 	}
 	if toolsDir == "" {
 		toolsDir = GetAndroidToolsDir()
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 15*time.Minute)
-		defer cancel()
 	}
 	if err := os.MkdirAll(toolsDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create tools directory: %w", err)

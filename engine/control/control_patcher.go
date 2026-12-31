@@ -1332,15 +1332,32 @@ func (c *ControlServer) handleAndroidAdbDownloadTools(w http.ResponseWriter, req
 	}
 	c.componentDlMu.Unlock()
 
+	var dlErr error
 	defer cancel()
 	defer func() {
 		c.componentDlMu.Lock()
 		c.componentDlActive = false
 		c.componentDlCancelFn = nil
+		if dlErr != nil {
+			c.componentDlProgress = patcher.DownloadProgress{
+				Active: false,
+				Done:   false,
+				Stage:  "error",
+				Error:  dlErr.Error(),
+			}
+		} else {
+			c.componentDlProgress = patcher.DownloadProgress{
+				Active:  false,
+				Done:    true,
+				Stage:   "done",
+				Percent: 100,
+			}
+		}
 		c.componentDlMu.Unlock()
 	}()
 
 	adbPath, err := patcher.DownloadPlatformTools(ctx, toolsDir, "", nil)
+	dlErr = err
 	if err != nil {
 		status := http.StatusInternalServerError
 		errNotice := fmt.Sprintf("下载平台工具失败: %v", err)

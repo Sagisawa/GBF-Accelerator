@@ -1996,6 +1996,11 @@ func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Reques
 	})
 }
 
+func (c *ControlServer) shouldApplyBoostDisableLocked(cancelledTaskID string) bool {
+	// Update boost state unless a newer boost task has already taken ownership.
+	return !c.isBoosting || (cancelledTaskID != "" && c.activeTaskID == cancelledTaskID)
+}
+
 func (c *ControlServer) handleCacheBoostDisable(w http.ResponseWriter, req *http.Request) {
 	c.cacheTaskMu.Lock()
 	cancelledTaskID := ""
@@ -2015,7 +2020,7 @@ func (c *ControlServer) handleCacheBoostDisable(w http.ResponseWriter, req *http
 
 	shouldUpdate := false
 	c.cacheTaskMu.Lock()
-	if c.activeTaskID == "" || (cancelledTaskID != "" && c.activeTaskID == cancelledTaskID) {
+	if c.shouldApplyBoostDisableLocked(cancelledTaskID) {
 		c.boostProgress = cache.BoostProgress{State: cache.BoostStateDisabled, Done: true}
 		c.lastBoostResult = c.boostProgress
 		shouldUpdate = true

@@ -20,24 +20,26 @@ func TestHandleCacheBoostDisable_DoesNotClobberNewerBoostTask(t *testing.T) {
 	defer stats.Close()
 	cs := NewControlServer(cfgMgr, nil, cacheMgr, nil, stats)
 
-	// Simulate boost-2 actively running with Loading state.
+	// 1. Stale disable from boost-1 must NOT clobber active boost-2.
 	cs.cacheTaskMu.Lock()
 	cs.isBoosting = true
 	cs.activeTaskID = "boost-2"
 	cs.boostProgress = cache.BoostProgress{State: cache.BoostStateLoading}
-	cs.lastBoostResult = cache.BoostProgress{}
-	// Suppose handleCacheBoostDisable had already entered before boost-2 started:
-	// we verify directly via the conflict/ownership guard when activeTaskID is boost-2
-	// vs when activeTaskID was cleared by cancelled boost-1.
+	if cs.shouldApplyBoostDisableLocked("boost-1") {
+		cs.cacheTaskMu.Unlock()
+		t.Fatal("stale disable for boost-1 must not overwrite active boost-2")
+	}
+	if !cs.shouldApplyBoostDisableLocked("boost-2") {
+		cs.cacheTaskMu.Unlock()
+		t.Fatal("disable for active boost-2 must be allowed to write Disabled")
+	}
 	cs.cacheTaskMu.Unlock()
 
-	// Disable with no cancelledTaskID while boost-2 is active must not clobber boost-2 via stale path;
-	// simulate boost-2 starting right after Disable released cacheTaskMu by running Disable when
-	// isBoosting=false and activeTaskID="boost-2".
+	// 2. Disable while a non-boost cache task (e.g. audit) is active MUST still update Disabled.
 	cs.cacheTaskMu.Lock()
 	cs.isBoosting = false
-	cs.activeTaskID = "boost-2"
-	cs.boostProgress = cache.BoostProgress{State: cache.BoostStateLoading}
+	cs.activeTaskID = "audit-1"
+	cs.boostProgress = cache.BoostProgress{State: cache.BoostStateCompleted}
 	cs.cacheTaskMu.Unlock()
 
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8125/api/cache/boost/disable", nil)
@@ -47,8 +49,8 @@ func TestHandleCacheBoostDisable_DoesNotClobberNewerBoostTask(t *testing.T) {
 	cs.cacheTaskMu.Lock()
 	gotState := cs.boostProgress.State
 	cs.cacheTaskMu.Unlock()
-	if gotState != cache.BoostStateLoading {
-		t.Fatalf("expected active boost-2 state %q to be preserved, got %q", cache.BoostStateLoading, gotState)
+	if gotState != cache.BoostStateDisabled {
+		t.Fatalf("expected boost state %q when non-boost task is active, got %q", cache.BoostStateDisabled, gotState)
 	}
 }
 
