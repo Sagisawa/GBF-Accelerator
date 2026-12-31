@@ -117,6 +117,15 @@ func (p *ResidentPool) NextGeneration() uint64 {
 	return p.generation.Add(1)
 }
 
+func (p *ResidentPool) resetShardsAndBudgetLocked(slru *LRUCache) {
+	for _, shard := range p.shards {
+		shard.clear()
+	}
+	if p.budget != nil {
+		p.budget.ResetResident(slru)
+	}
+}
+
 // StartGeneration atomically advances the generation, clears all items, resets the
 // resident budget, and activates the resident pool under a single lifecycle lock.
 func (p *ResidentPool) StartGeneration() uint64 {
@@ -124,12 +133,7 @@ func (p *ResidentPool) StartGeneration() uint64 {
 	defer p.lifecycleMu.Unlock()
 
 	gen := p.generation.Add(1)
-	for _, shard := range p.shards {
-		shard.clear()
-	}
-	if p.budget != nil {
-		p.budget.ResetResident(nil)
-	}
+	p.resetShardsAndBudgetLocked(nil)
 	p.enabled.Store(true)
 	return gen
 }
@@ -145,12 +149,7 @@ func (p *ResidentPool) ResetForGen(gen uint64) {
 		return
 	}
 	p.generation.Store(gen)
-	for _, shard := range p.shards {
-		shard.clear()
-	}
-	if p.budget != nil {
-		p.budget.ResetResident(nil)
-	}
+	p.resetShardsAndBudgetLocked(nil)
 	p.enabled.Store(true)
 }
 
@@ -167,12 +166,7 @@ func (p *ResidentPool) Disable(gen uint64) {
 		p.generation.Store(gen)
 	}
 	p.enabled.Store(false)
-	for _, shard := range p.shards {
-		shard.clear()
-	}
-	if p.budget != nil {
-		p.budget.ResetResident(nil)
-	}
+	p.resetShardsAndBudgetLocked(nil)
 }
 
 // ApplyTotalBudget atomically checks whether current resident payload fits within newTotal,
@@ -190,10 +184,7 @@ func (p *ResidentPool) ApplyTotalBudget(newTotal int64, slru *LRUCache) {
 	if p.enabled.Load() && newTotal < p.budget.ResidentBytes() {
 		p.generation.Add(1)
 		p.enabled.Store(false)
-		for _, shard := range p.shards {
-			shard.clear()
-		}
-		p.budget.ResetResident(slru)
+		p.resetShardsAndBudgetLocked(slru)
 	}
 	p.budget.SetTotalBudget(newTotal, slru)
 }

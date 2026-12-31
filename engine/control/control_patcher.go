@@ -810,6 +810,55 @@ func (c *ControlServer) handleAndroidPatchOpenOutput(w http.ResponseWriter, req 
 	})
 }
 
+func (c *ControlServer) beginComponentDlLocked(cancel context.CancelFunc) {
+	c.componentDlActive = true
+	c.componentDlCancelFn = cancel
+	c.componentDlProgress = patcher.DownloadProgress{
+		Active:  true,
+		Stage:   "downloading",
+		Percent: 0,
+		Error:   "",
+	}
+}
+
+func (c *ControlServer) tryBeginComponentDl(cancel context.CancelFunc) bool {
+	c.componentDlMu.Lock()
+	defer c.componentDlMu.Unlock()
+	if c.componentDlActive || c.componentUninstalling {
+		return false
+	}
+	c.beginComponentDlLocked(cancel)
+	return true
+}
+
+func (c *ControlServer) finishComponentDl(err error) {
+	c.componentDlMu.Lock()
+	defer c.componentDlMu.Unlock()
+	c.componentDlActive = false
+	c.componentDlCancelFn = nil
+	c.componentDlProgress.Active = false
+	if err != nil {
+		c.componentDlProgress.Done = false
+		c.componentDlProgress.Stage = "error"
+		if patcher.IsPermissionError(err) {
+			c.componentDlProgress.Error = patcher.ErrPermissionUserNotice
+			c.componentDlProgress.ErrorDetails = err.Error()
+			c.componentDlProgress.IsPermissionErr = true
+		} else {
+			c.componentDlProgress.Error = err.Error()
+			c.componentDlProgress.ErrorDetails = ""
+			c.componentDlProgress.IsPermissionErr = false
+		}
+		return
+	}
+	c.componentDlProgress.Done = true
+	c.componentDlProgress.Stage = "done"
+	c.componentDlProgress.Percent = 100
+	c.componentDlProgress.Error = ""
+	c.componentDlProgress.ErrorDetails = ""
+	c.componentDlProgress.IsPermissionErr = false
+}
+
 func (c *ControlServer) handleAndroidComponentsDownload(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		Force      bool              `json:"force"`
@@ -853,30 +902,12 @@ func (c *ControlServer) handleAndroidComponentsDownload(w http.ResponseWriter, r
 
 	// Atomically mark active to close TOCTOU race window
 	ctx, cancel := context.WithCancel(context.Background())
-	c.componentDlActive = true
-	c.componentDlCancelFn = cancel
-	c.componentDlProgress = patcher.DownloadProgress{
-		Active:  true,
-		Stage:   "downloading",
-		Percent: 0,
-		Error:   "",
-	}
+	c.beginComponentDlLocked(cancel)
 	c.componentDlMu.Unlock()
 
 	// Pre-flight write access check on Windows
 	if err := patcher.CheckAndroidEnvironmentWriteAccess(); err != nil {
-		c.componentDlMu.Lock()
-		c.componentDlActive = false
-		c.componentDlCancelFn = nil
-		c.componentDlProgress = patcher.DownloadProgress{
-			Active:          false,
-			Done:            false,
-			Stage:           "error",
-			Error:           patcher.ErrPermissionUserNotice,
-			ErrorDetails:    err.Error(),
-			IsPermissionErr: true,
-		}
-		c.componentDlMu.Unlock()
+		c.finishComponentDl(err)
 		cancel()
 
 		c.sendJSON(w, http.StatusForbidden, map[string]interface{}{
@@ -894,33 +925,7 @@ func (c *ControlServer) handleAndroidComponentsDownload(w http.ResponseWriter, r
 			c.componentDlProgress = p
 			c.componentDlMu.Unlock()
 		})
-
-		c.componentDlMu.Lock()
-		defer c.componentDlMu.Unlock()
-		c.componentDlActive = false
-		c.componentDlCancelFn = nil
-		if err != nil {
-			c.componentDlProgress.Active = false
-			c.componentDlProgress.Done = false
-			c.componentDlProgress.Stage = "error"
-			if patcher.IsPermissionError(err) {
-				c.componentDlProgress.Error = patcher.ErrPermissionUserNotice
-				c.componentDlProgress.ErrorDetails = err.Error()
-				c.componentDlProgress.IsPermissionErr = true
-			} else {
-				c.componentDlProgress.Error = err.Error()
-				c.componentDlProgress.ErrorDetails = ""
-				c.componentDlProgress.IsPermissionErr = false
-			}
-		} else {
-			c.componentDlProgress.Active = false
-			c.componentDlProgress.Done = true
-			c.componentDlProgress.Stage = "done"
-			c.componentDlProgress.Percent = 100
-			c.componentDlProgress.Error = ""
-			c.componentDlProgress.ErrorDetails = ""
-			c.componentDlProgress.IsPermissionErr = false
-		}
+		c.finishComponentDl(err)
 	}(ctx, toolsDir, body.CustomURLs)
 
 	c.sendJSON(w, http.StatusOK, map[string]interface{}{
@@ -1311,10 +1316,7 @@ func (c *ControlServer) handleAndroidAdbDownloadTools(w http.ResponseWriter, req
 	toolsDir := patcher.GetAndroidToolsDir()
 	patcher.SetUpstreamProxy(c.cfgMgr.GetEffectiveUpstreamProxy())
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
-
-	c.componentDlMu.Lock()
-	if c.componentDlActive || c.componentUninstalling {
-		c.componentDlMu.Unlock()
+	if !c.tryBeginComponentDl(cancel) {
 		cancel()
 		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
 			"ok":    false,
@@ -1322,38 +1324,11 @@ func (c *ControlServer) handleAndroidAdbDownloadTools(w http.ResponseWriter, req
 		})
 		return
 	}
-	c.componentDlActive = true
-	c.componentDlCancelFn = cancel
-	c.componentDlProgress = patcher.DownloadProgress{
-		Active:  true,
-		Stage:   "downloading",
-		Percent: 0,
-		Error:   "",
-	}
-	c.componentDlMu.Unlock()
 
 	var dlErr error
 	defer cancel()
 	defer func() {
-		c.componentDlMu.Lock()
-		c.componentDlActive = false
-		c.componentDlCancelFn = nil
-		if dlErr != nil {
-			c.componentDlProgress = patcher.DownloadProgress{
-				Active: false,
-				Done:   false,
-				Stage:  "error",
-				Error:  dlErr.Error(),
-			}
-		} else {
-			c.componentDlProgress = patcher.DownloadProgress{
-				Active:  false,
-				Done:    true,
-				Stage:   "done",
-				Percent: 100,
-			}
-		}
-		c.componentDlMu.Unlock()
+		c.finishComponentDl(dlErr)
 	}()
 
 	adbPath, err := patcher.DownloadPlatformTools(ctx, toolsDir, "", nil)
@@ -1619,9 +1594,7 @@ func (c *ControlServer) handleAndroidEnvInstallAll(w http.ResponseWriter, req *h
 
 	// Atomically check and mark active to close TOCTOU race window
 	ctx, cancel := context.WithCancel(context.Background())
-	c.componentDlMu.Lock()
-	if c.componentDlActive || c.componentUninstalling {
-		c.componentDlMu.Unlock()
+	if !c.tryBeginComponentDl(cancel) {
 		cancel()
 		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
 			"ok":    false,
@@ -1629,30 +1602,10 @@ func (c *ControlServer) handleAndroidEnvInstallAll(w http.ResponseWriter, req *h
 		})
 		return
 	}
-	c.componentDlActive = true
-	c.componentDlCancelFn = cancel
-	c.componentDlProgress = patcher.DownloadProgress{
-		Active:  true,
-		Stage:   "downloading",
-		Percent: 0,
-		Error:   "",
-	}
-	c.componentDlMu.Unlock()
 
 	// 1. Perform pre-flight write access check on Windows before initiating big downloads
 	if err := patcher.CheckAndroidEnvironmentWriteAccess(); err != nil {
-		c.componentDlMu.Lock()
-		c.componentDlActive = false
-		c.componentDlCancelFn = nil
-		c.componentDlProgress = patcher.DownloadProgress{
-			Active:          false,
-			Done:            false,
-			Stage:           "error",
-			Error:           patcher.ErrPermissionUserNotice,
-			ErrorDetails:    err.Error(),
-			IsPermissionErr: true,
-		}
-		c.componentDlMu.Unlock()
+		c.finishComponentDl(err)
 		cancel()
 
 		c.sendJSON(w, http.StatusForbidden, map[string]interface{}{
@@ -1670,33 +1623,7 @@ func (c *ControlServer) handleAndroidEnvInstallAll(w http.ResponseWriter, req *h
 			c.componentDlProgress = p
 			c.componentDlMu.Unlock()
 		})
-
-		c.componentDlMu.Lock()
-		defer c.componentDlMu.Unlock()
-		c.componentDlActive = false
-		c.componentDlCancelFn = nil
-		if err != nil {
-			c.componentDlProgress.Active = false
-			c.componentDlProgress.Done = false
-			c.componentDlProgress.Stage = "error"
-			if patcher.IsPermissionError(err) {
-				c.componentDlProgress.Error = patcher.ErrPermissionUserNotice
-				c.componentDlProgress.ErrorDetails = err.Error()
-				c.componentDlProgress.IsPermissionErr = true
-			} else {
-				c.componentDlProgress.Error = err.Error()
-				c.componentDlProgress.ErrorDetails = ""
-				c.componentDlProgress.IsPermissionErr = false
-			}
-		} else {
-			c.componentDlProgress.Active = false
-			c.componentDlProgress.Done = true
-			c.componentDlProgress.Stage = "done"
-			c.componentDlProgress.Percent = 100
-			c.componentDlProgress.Error = ""
-			c.componentDlProgress.ErrorDetails = ""
-			c.componentDlProgress.IsPermissionErr = false
-		}
+		c.finishComponentDl(err)
 	}(ctx, toolsDir, body.CustomURLs)
 
 	c.sendJSON(w, http.StatusOK, map[string]interface{}{

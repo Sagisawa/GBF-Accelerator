@@ -368,6 +368,63 @@ func DownloadComponents(
 	return DownloadComponentsWithSpecs(ctx, toolsDir, GetDefaultComponentSpecs(), customURLs, progressFn)
 }
 
+func isComponentArchiveExtracted(toolsDir string, spec ComponentSpec) bool {
+	switch spec.ID {
+	case "platform-tools":
+		adbName := "adb"
+		if runtime.GOOS == "windows" {
+			adbName = "adb.exe"
+		}
+		fi, err := os.Stat(filepath.Join(toolsDir, "platform-tools", adbName))
+		return err == nil && !fi.IsDir() && fi.Size() > 0
+	case "jre":
+		jreDir := filepath.Join(config.GetBaseDir(), "jre")
+		javaName := "java"
+		if runtime.GOOS == "windows" {
+			javaName = "java.exe"
+		}
+		found := false
+		_ = filepath.WalkDir(jreDir, func(p string, d os.DirEntry, wErr error) error {
+			if wErr != nil || d.IsDir() {
+				return nil
+			}
+			if d.Name() == javaName && filepath.Base(filepath.Dir(p)) == "bin" {
+				found = true
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		return found
+	default:
+		return true
+	}
+}
+
+func extractComponentArchive(toolsDir, archivePath string, spec ComponentSpec, onlyIfMissing bool, label string) error {
+	if !strings.HasSuffix(spec.FileName, ".zip") {
+		return nil
+	}
+	if onlyIfMissing && isComponentArchiveExtracted(toolsDir, spec) {
+		return nil
+	}
+	var destDir string
+	switch spec.ID {
+	case "platform-tools":
+		destDir = toolsDir
+	case "jre":
+		destDir = filepath.Join(config.GetBaseDir(), "jre")
+		if err := os.MkdirAll(destDir, 0755); err != nil {
+			return fmt.Errorf("failed to create jre directory: %w", err)
+		}
+	default:
+		return nil
+	}
+	if err := unzipArchive(archivePath, destDir); err != nil {
+		return fmt.Errorf("failed to extract %s%s: %w", label, spec.FileName, err)
+	}
+	return nil
+}
+
 // DownloadComponentsWithSpecs performs streaming download, SHA-256 verification, and atomic placement.
 // If any error occurs or context is cancelled, unfinished (.tmp) files are strictly removed.
 func DownloadComponentsWithSpecs(
@@ -450,41 +507,8 @@ func DownloadComponentsWithSpecs(
 		if fi, err := os.Stat(targetPath); err == nil && !fi.IsDir() && fi.Size() > 0 {
 			if spec.SHA256 != "" {
 				if existingSHA, err := ComputeFileSHA256(targetPath); err == nil && strings.EqualFold(existingSHA, spec.SHA256) {
-					if spec.ID == "platform-tools" && strings.HasSuffix(spec.FileName, ".zip") {
-						adbName := "adb"
-						if runtime.GOOS == "windows" {
-							adbName = "adb.exe"
-						}
-						if fiAdb, aErr := os.Stat(filepath.Join(toolsDir, "platform-tools", adbName)); aErr != nil || fiAdb.IsDir() || fiAdb.Size() == 0 {
-							if err := unzipArchive(targetPath, toolsDir); err != nil {
-								return fmt.Errorf("failed to extract %s: %w", spec.FileName, err)
-							}
-						}
-					} else if spec.ID == "jre" && strings.HasSuffix(spec.FileName, ".zip") {
-						jreDir := filepath.Join(config.GetBaseDir(), "jre")
-						javaName := "java"
-						if runtime.GOOS == "windows" {
-							javaName = "java.exe"
-						}
-						hasJava := false
-						_ = filepath.WalkDir(jreDir, func(p string, d os.DirEntry, wErr error) error {
-							if wErr != nil || d.IsDir() {
-								return nil
-							}
-							if d.Name() == javaName && filepath.Base(filepath.Dir(p)) == "bin" {
-								hasJava = true
-								return filepath.SkipAll
-							}
-							return nil
-						})
-						if !hasJava {
-							if err := os.MkdirAll(jreDir, 0755); err != nil {
-								return fmt.Errorf("failed to create jre directory: %w", err)
-							}
-							if err := unzipArchive(targetPath, jreDir); err != nil {
-								return fmt.Errorf("failed to extract %s: %w", spec.FileName, err)
-							}
-						}
+					if err := extractComponentArchive(toolsDir, targetPath, spec, true, ""); err != nil {
+						return err
 					}
 					prog.DownloadedBytes += spec.Size
 					prog.Percent = float64(prog.DownloadedBytes) / float64(totalTargetBytes) * 100
@@ -614,60 +638,22 @@ func DownloadComponentsWithSpecs(
 				}
 				return fmt.Errorf("failed to copy local %s: %w", spec.FileName, err)
 			}
-			if spec.ID == "platform-tools" && strings.HasSuffix(spec.FileName, ".zip") {
-				if err := unzipArchive(targetPath, toolsDir); err != nil {
-					prog.Active = false
-					prog.Stage = "error"
-					if IsPermissionError(err) {
-						prog.Error = ErrPermissionUserNotice
-						prog.ErrorDetails = err.Error()
-						prog.IsPermissionErr = true
-					} else {
-						prog.Error = err.Error()
-						prog.ErrorDetails = ""
-						prog.IsPermissionErr = false
-					}
-					if progressFn != nil {
-						progressFn(prog)
-					}
-					return fmt.Errorf("failed to extract local %s: %w", spec.FileName, err)
+			if err := extractComponentArchive(toolsDir, targetPath, spec, false, "local "); err != nil {
+				prog.Active = false
+				prog.Stage = "error"
+				if IsPermissionError(err) {
+					prog.Error = ErrPermissionUserNotice
+					prog.ErrorDetails = err.Error()
+					prog.IsPermissionErr = true
+				} else {
+					prog.Error = err.Error()
+					prog.ErrorDetails = ""
+					prog.IsPermissionErr = false
 				}
-			} else if spec.ID == "jre" && strings.HasSuffix(spec.FileName, ".zip") {
-				jreDir := filepath.Join(config.GetBaseDir(), "jre")
-				if err := os.MkdirAll(jreDir, 0755); err != nil {
-					prog.Active = false
-					prog.Stage = "error"
-					if IsPermissionError(err) {
-						prog.Error = ErrPermissionUserNotice
-						prog.ErrorDetails = err.Error()
-						prog.IsPermissionErr = true
-					} else {
-						prog.Error = err.Error()
-						prog.ErrorDetails = ""
-						prog.IsPermissionErr = false
-					}
-					if progressFn != nil {
-						progressFn(prog)
-					}
-					return fmt.Errorf("failed to create jre directory: %w", err)
+				if progressFn != nil {
+					progressFn(prog)
 				}
-				if err := unzipArchive(targetPath, jreDir); err != nil {
-					prog.Active = false
-					prog.Stage = "error"
-					if IsPermissionError(err) {
-						prog.Error = ErrPermissionUserNotice
-						prog.ErrorDetails = err.Error()
-						prog.IsPermissionErr = true
-					} else {
-						prog.Error = err.Error()
-						prog.ErrorDetails = ""
-						prog.IsPermissionErr = false
-					}
-					if progressFn != nil {
-						progressFn(prog)
-					}
-					return fmt.Errorf("failed to extract local %s: %w", spec.FileName, err)
-				}
+				return err
 			}
 			actualSHA := spec.SHA256
 			if actualSHA == "" {
@@ -829,18 +815,8 @@ func DownloadComponentsWithSpecs(
 			}
 
 			// Automatically unpack archives into their canonical tool locations
-			if spec.ID == "platform-tools" && strings.HasSuffix(spec.FileName, ".zip") {
-				if err := unzipArchive(targetPath, toolsDir); err != nil {
-					return fmt.Errorf("failed to extract %s: %w", spec.FileName, err)
-				}
-			} else if spec.ID == "jre" && strings.HasSuffix(spec.FileName, ".zip") {
-				jreDir := filepath.Join(config.GetBaseDir(), "jre")
-				if err := os.MkdirAll(jreDir, 0755); err != nil {
-					return fmt.Errorf("failed to create jre directory: %w", err)
-				}
-				if err := unzipArchive(targetPath, jreDir); err != nil {
-					return fmt.Errorf("failed to extract %s: %w", spec.FileName, err)
-				}
+			if err := extractComponentArchive(toolsDir, targetPath, spec, false, ""); err != nil {
+				return err
 			}
 
 			downloadedMap[spec.ID] = actualSHA
