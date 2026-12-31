@@ -665,12 +665,11 @@ func (m *Manager) GetCacheBase() string {
 func (m *Manager) SetRAMLimit(maxMB int) {
 	newTotal := int64(maxMB) * 1024 * 1024
 	if m.ramBudget != nil {
-		if m.residentPool != nil && m.residentPool.Enabled() && newTotal < m.ramBudget.ResidentBytes() {
-			// Lowering RAM limit below currently resident payload:
-			// Safely disable Boost so that resident payload does not exceed the new configured limit
-			m.DisableBoost()
+		if m.residentPool != nil {
+			m.residentPool.ApplyTotalBudget(newTotal, m.ramCache)
+		} else {
+			m.ramBudget.SetTotalBudget(newTotal, m.ramCache)
 		}
-		m.ramBudget.SetTotalBudget(newTotal, m.ramCache)
 	} else {
 		m.ramCache.SetMaxBytes(newTotal)
 	}
@@ -2277,9 +2276,10 @@ func (m *Manager) saveRAMInternal(ns, urlPath string, headers map[string]string,
 
 	shard, canonKey := m.tokenShardFor(ns, cleanKey)
 	shard.mu.Lock()
+	newSeq := bumpInvalidateTokenLocked(shard, canonKey)
 	tok := opToken{
 		gen:      generation,
-		seq:      shard.seq,
+		seq:      newSeq,
 		canonKey: canonKey,
 	}
 
@@ -2608,7 +2608,7 @@ func (m *Manager) MaxRAMItemSize() int64 {
 	}
 	maxBytes := m.ramCache.MaxBytes()
 	if maxBytes <= 0 {
-		return 16 * 1024 * 1024 // Default fallback: 16 MB
+		return 0
 	}
 	numShards := int64(m.ramCache.numShards)
 	if numShards <= 0 {
@@ -2616,7 +2616,7 @@ func (m *Manager) MaxRAMItemSize() int64 {
 	}
 	shardMax := maxBytes / numShards
 	if shardMax <= 0 {
-		return 16 * 1024 * 1024
+		return 0
 	}
 	return shardMax
 }
@@ -2905,7 +2905,7 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 		return nil, false
 	}
 
-	shard, _ := m.tokenShardFor(ns, cleanKey)
+	shard, canonKey := m.tokenShardFor(ns, cleanKey)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
 
@@ -2995,6 +2995,7 @@ func (m *Manager) CommitDiskTempFile(ns, urlPath string, headers map[string]stri
 		})
 	}
 	m.clearConflictingPhysicalPathState(ns, cleanKey)
+	bumpInvalidateTokenLocked(shard, canonKey)
 
 	m.ramCache.Delete(ramKey)
 	if m.residentPool != nil {

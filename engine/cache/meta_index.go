@@ -124,12 +124,13 @@ func (m *Manager) loadMetaIndexFromBase(base string, expectedGen uint64) int {
 
 	m.persistMu.RLock()
 	initialMismatch := m.generation != expectedGen
+	if !initialMismatch {
+		m.metaIndexComplete.Store((flags & FlagMetaIndexComplete) != 0)
+	}
 	m.persistMu.RUnlock()
 	if initialMismatch {
 		return 0
 	}
-
-	m.metaIndexComplete.Store((flags & FlagMetaIndexComplete) != 0)
 	payloadBytes := raw[payloadOffset:payloadEnd]
 	payloadStr := string(payloadBytes)
 	pos := 0
@@ -309,6 +310,10 @@ func (m *Manager) saveMetaIndex(blocking bool) error {
 		return nil
 	}
 
+	m.persistMu.RLock()
+	expectedGen := m.generation
+	m.persistMu.RUnlock()
+
 	// Clear dirty flag before snapshotting shards so any concurrent write or delete
 	// occurring after our snapshot loop re-marks metaIndexDirty = true.
 	m.metaIndexDirty.Store(false)
@@ -392,7 +397,7 @@ func (m *Manager) saveMetaIndex(blocking bool) error {
 	m.mu.RLock()
 	curBase := m.cacheBase
 	m.mu.RUnlock()
-	if curBase != base {
+	if curBase != base || m.generation != expectedGen {
 		return nil
 	}
 
@@ -634,9 +639,16 @@ func (m *Manager) BackfillMetaIndex(fg ForegroundWaiter, cancelCh <-chan struct{
 		m.metaIndexDirty.Store(true)
 	}
 	if !aborted {
-		m.metaIndexLoaded.Store(true)
-		m.metaIndexComplete.Store(true)
-		_ = m.saveMetaIndex(false)
+		m.persistMu.RLock()
+		stillCurrent := m.generation == startGen
+		if stillCurrent {
+			m.metaIndexLoaded.Store(true)
+			m.metaIndexComplete.Store(true)
+		}
+		m.persistMu.RUnlock()
+		if stillCurrent {
+			_ = m.saveMetaIndex(false)
+		}
 	}
 	return added
 }

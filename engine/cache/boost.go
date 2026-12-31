@@ -114,8 +114,7 @@ func (m *Manager) PrewarmBoostPoolWithProgress(fg ForegroundWaiter, progressCb f
 	base := m.cacheBase
 	m.mu.RUnlock()
 
-	workerGen := m.residentPool.NextGeneration()
-	m.residentPool.ResetForGen(workerGen)
+	workerGen := m.residentPool.StartGeneration()
 
 	var candidates []boostCandidate
 	var totalPayloadBytes int64
