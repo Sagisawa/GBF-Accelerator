@@ -542,9 +542,7 @@ func (m *Manager) GetEffectiveListenHost() string {
 }
 
 func (m *Manager) GetEffectiveUpstreamProxy() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.cfg.GetEffectiveUpstreamProxy()
+	return m.Get().GetEffectiveUpstreamProxy()
 }
 
 func isPrivateRFC1918(ip net.IP) bool {

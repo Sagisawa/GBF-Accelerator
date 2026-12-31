@@ -136,7 +136,7 @@ func (s *lruShard) protPopTail() *lruNode {
 }
 
 func (s *lruShard) demoteProtected() {
-	for s.protMaxBytes > 0 && s.protBytes > s.protMaxBytes && s.protTail.prev != s.protHead {
+	for s.protBytes > s.protMaxBytes && s.protTail.prev != s.protHead {
 		n := s.protPopTail()
 		if n == nil {
 			break
@@ -148,8 +148,9 @@ func (s *lruShard) demoteProtected() {
 }
 
 func (s *lruShard) evictProbation() {
-	// First evict from probationary list to keep total usage <= maxBytes
-	for s.maxBytes > 0 && (s.probBytes+s.protBytes > s.maxBytes) && s.probTail.prev != s.probHead {
+	// First evict from probationary list to keep total usage <= maxBytes.
+	// maxBytes == 0 means zero capacity (evict all), never unlimited.
+	for (s.probBytes+s.protBytes > s.maxBytes) && s.probTail.prev != s.probHead {
 		n := s.probPopTail()
 		if n == nil {
 			break
@@ -158,7 +159,7 @@ func (s *lruShard) evictProbation() {
 		s.probBytes -= n.item.Size
 	}
 	// If probationary is empty and protected alone still exceeds maxBytes:
-	for s.maxBytes > 0 && (s.probBytes+s.protBytes > s.maxBytes) && s.protTail.prev != s.protHead {
+	for (s.probBytes+s.protBytes > s.maxBytes) && s.protTail.prev != s.protHead {
 		n := s.protPopTail()
 		if n == nil {
 			break
@@ -173,6 +174,13 @@ func (s *lruShard) setMaxBytes(maxBytes int64) {
 	defer s.mu.Unlock()
 	oldBytes := s.probBytes + s.protBytes
 	s.calcCapacities(maxBytes)
+	if maxBytes <= 0 {
+		if len(s.items) > 0 || oldBytes > 0 {
+			s.resetLocked()
+			s.updateDelta(oldBytes)
+		}
+		return
+	}
 	s.demoteProtected()
 	s.evictProbation()
 	s.updateDelta(oldBytes)
@@ -256,7 +264,7 @@ func (s *lruShard) set(key string, item *CacheItem, isProtected bool) {
 	defer s.updateDelta(oldBytes)
 
 	item.Size = int64(len(item.Data))
-	if s.maxBytes > 0 && item.Size > s.maxBytes {
+	if s.maxBytes <= 0 || item.Size > s.maxBytes {
 		if node, ok := s.items[key]; ok {
 			s.removeNode(node)
 			delete(s.items, key)
@@ -377,6 +385,9 @@ func fnv32(key string) uint32 {
 }
 
 func NewLRUCache(maxBytes int64) *LRUCache {
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
 	numShards := 1
 	if maxBytes >= 1024*1024 {
 		numShards = defaultNumShards
@@ -411,6 +422,9 @@ func (c *LRUCache) getShard(key string) *lruShard {
 }
 
 func (c *LRUCache) SetMaxBytes(maxBytes int64) {
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
 	c.resizeMu.Lock()
 	defer c.resizeMu.Unlock()
 

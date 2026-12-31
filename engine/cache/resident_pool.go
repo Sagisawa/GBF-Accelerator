@@ -117,18 +117,39 @@ func (p *ResidentPool) NextGeneration() uint64 {
 	return p.generation.Add(1)
 }
 
-// ResetForGen clears all items and activates the resident pool for the specified generation.
-func (p *ResidentPool) ResetForGen(gen uint64) {
-	p.lifecycleMu.Lock()
-	defer p.lifecycleMu.Unlock()
-
-	p.generation.Store(gen)
+func (p *ResidentPool) resetShardsAndBudgetLocked(slru *LRUCache) {
 	for _, shard := range p.shards {
 		shard.clear()
 	}
 	if p.budget != nil {
-		p.budget.ResetResident(nil)
+		p.budget.ResetResident(slru)
 	}
+}
+
+// StartGeneration atomically advances the generation, clears all items, resets the
+// resident budget, and activates the resident pool under a single lifecycle lock.
+func (p *ResidentPool) StartGeneration() uint64 {
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+
+	gen := p.generation.Add(1)
+	p.resetShardsAndBudgetLocked(nil)
+	p.enabled.Store(true)
+	return gen
+}
+
+// ResetForGen clears all items and activates the resident pool for the specified generation.
+// Stale generations strictly older than the current generation are ignored so a concurrent
+// Disable cannot be rewound or undone.
+func (p *ResidentPool) ResetForGen(gen uint64) {
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+
+	if gen < p.generation.Load() {
+		return
+	}
+	p.generation.Store(gen)
+	p.resetShardsAndBudgetLocked(nil)
 	p.enabled.Store(true)
 }
 
@@ -138,18 +159,38 @@ func (p *ResidentPool) Disable(gen uint64) {
 	p.lifecycleMu.Lock()
 	defer p.lifecycleMu.Unlock()
 
-	if gen == 0 {
+	cur := p.generation.Load()
+	if gen == 0 || gen <= cur {
 		p.generation.Add(1)
 	} else {
 		p.generation.Store(gen)
 	}
 	p.enabled.Store(false)
-	for _, shard := range p.shards {
-		shard.clear()
+	p.resetShardsAndBudgetLocked(nil)
+}
+
+// ApplyTotalBudget atomically checks whether current resident payload fits within newTotal,
+// disables Boost if it would exceed newTotal, and updates the unified RAM budget.
+func (p *ResidentPool) ApplyTotalBudget(newTotal int64, slru *LRUCache) {
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+
+	if p.budget == nil {
+		if slru != nil {
+			slru.SetMaxBytes(newTotal)
+		}
+		return
 	}
-	if p.budget != nil {
-		p.budget.ResetResident(nil)
+	if p.enabled.Load() && newTotal < p.budget.ResidentBytes() {
+		p.generation.Add(1)
+		p.enabled.Store(false)
+		for _, shard := range p.shards {
+			shard.clear()
+		}
+		p.budget.ResetResidentAndSetTotalBudget(newTotal, slru)
+		return
 	}
+	p.budget.SetTotalBudget(newTotal, slru)
 }
 
 // TryAcquireBudget attempts to acquire resident budget under the current generation.
@@ -290,12 +331,7 @@ func (p *ResidentPool) Clear() {
 
 	p.generation.Add(1)
 	p.enabled.Store(false)
-	for _, shard := range p.shards {
-		shard.clear()
-	}
-	if p.budget != nil {
-		p.budget.ResetResident(nil)
-	}
+	p.resetShardsAndBudgetLocked(nil)
 }
 
 // Stats returns the total count of items and total payload bytes held in the resident pool.

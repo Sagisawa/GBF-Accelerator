@@ -411,6 +411,9 @@ func (s *ProxyServer) activateRouteLocked(route failoverRoute) {
 func (s *ProxyServer) activateRoute(route failoverRoute) {
 	s.mu.Lock()
 	oldAPI, oldAsset := s.apiClient.Load(), s.assetClient.Load()
+	if s.failover != nil {
+		route = s.failover.activeRoute()
+	}
 	s.activateRouteLocked(route)
 	newAPI, newAsset := s.apiClient.Load(), s.assetClient.Load()
 	s.mu.Unlock()
@@ -1087,54 +1090,62 @@ func (s *ProxyServer) Stop() {
 	if s.prefetch != nil {
 		s.prefetch.Stop()
 	}
-	if !s.running {
-		s.mu.Unlock()
-		return
-	}
+	wasRunning := s.running
 	s.running = false
 	s.h2Stopped.Store(true)
-	s.listenerGen++
+	if wasRunning || s.listener != nil {
+		s.listenerGen++
+	}
 	if s.listener != nil {
 		_ = s.listener.Close()
 		s.listener = nil
 	}
-	if api := s.apiClient.Load(); api != nil {
-		if tr, ok := api.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
+	if wasRunning {
+		if api := s.apiClient.Load(); api != nil {
+			if tr, ok := api.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
 		}
-	}
-	if asset := s.assetClient.Load(); asset != nil {
-		if tr, ok := asset.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
+		if asset := s.assetClient.Load(); asset != nil {
+			if tr, ok := asset.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
 		}
-	}
-	if ov := s.assetOverrideClient.Load(); ov != nil {
-		if tr, ok := ov.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
+		if ov := s.assetOverrideClient.Load(); ov != nil {
+			if tr, ok := ov.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
 		}
 	}
 
-	// Stop must terminate already-accepted client connections too. Closing only
-	// the listener leaves existing HTTP Keep-Alive / CONNECT tunnels usable.
+	// Stop must terminate already-accepted client connections too, including after
+	// a double-failure ReloadListener that already set s.running=false.
 	s.connMu.Lock()
-	active := make([]net.Conn, 0, len(s.activeConns))
-	for conn := range s.activeConns {
-		active = append(active, conn)
-		delete(s.activeConns, conn)
+	var active []net.Conn
+	if len(s.activeConns) > 0 {
+		active = make([]net.Conn, 0, len(s.activeConns))
+		for conn := range s.activeConns {
+			active = append(active, conn)
+			delete(s.activeConns, conn)
+		}
 	}
 	s.connMu.Unlock()
 
-	select {
-	case <-s.closedChan:
-	default:
-		close(s.closedChan)
+	h2Ln, h2Srv, h2Conns := s.detachH2Server()
+
+	if s.closedChan != nil {
+		select {
+		case <-s.closedChan:
+		default:
+			close(s.closedChan)
+		}
 	}
 	s.mu.Unlock()
 
 	for _, conn := range active {
 		_ = conn.Close()
 	}
-	s.stopH2Server()
+	s.closeDetachedH2Server(h2Ln, h2Srv, h2Conns)
 }
 
 func (s *ProxyServer) PrefetchQueueLen() int {

@@ -4,6 +4,7 @@
 package process
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,7 +16,9 @@ import (
 )
 
 func killProcessOnPort(port int) (bool, error) {
-	cmd := exec.Command("netstat", "-aon")
+	netstatCtx, netstatCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer netstatCancel()
+	cmd := exec.CommandContext(netstatCtx, "netstat", "-aon")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	outBytes, err := cmd.Output()
 	if err != nil {
@@ -47,9 +50,11 @@ func killProcessOnPort(port int) (bool, error) {
 	killedAny := false
 	for pid := range pids {
 		// Inspect process info
-		tlCmd := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH")
+		tlCtx, tlCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		tlCmd := exec.CommandContext(tlCtx, "tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH")
 		tlCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		tlOutBytes, err := tlCmd.Output()
+		tlCancel()
 		if err != nil {
 			continue
 		}
@@ -64,10 +69,13 @@ func killProcessOnPort(port int) (bool, error) {
 			shouldKill = true
 		} else if strings.Contains(procLower, "python") {
 			// Query full command line for python scripts
-			psCmd := exec.Command("powershell", "-NoProfile", "-Command",
+			psCtx, psCancel := context.WithTimeout(context.Background(), 8*time.Second)
+			psCmd := exec.CommandContext(psCtx, "powershell", "-NoProfile", "-Command",
 				fmt.Sprintf("(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine", pid))
 			psCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-			if psOut, err := psCmd.Output(); err == nil {
+			psOut, err := psCmd.Output()
+			psCancel()
+			if err == nil {
 				cmdLine := strings.ToLower(string(psOut))
 				// Strictly require GBF association alongside known entrypoint to prevent killing unrelated python processes
 				if strings.Contains(cmdLine, "gbf") {
@@ -82,11 +90,13 @@ func killProcessOnPort(port int) (bool, error) {
 		}
 
 		if shouldKill {
-			killCmd := exec.Command("taskkill", "/F", "/PID", strconv.Itoa(pid))
+			killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			killCmd := exec.CommandContext(killCtx, "taskkill", "/F", "/PID", strconv.Itoa(pid))
 			killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 			if err := killCmd.Run(); err == nil {
 				killedAny = true
 			}
+			killCancel()
 		}
 	}
 

@@ -38,6 +38,12 @@ import (
 	"gbf-proxy/updater"
 )
 
+type controlServerMetaKey struct{}
+
+type controlServerMeta struct {
+	done <-chan struct{}
+}
+
 type ControlServer struct {
 	cfgMgr      *config.Manager
 	certMgr     *cert.Manager
@@ -101,6 +107,7 @@ type ControlServer struct {
 	// Broadcasters for SSE custom events
 	sseMu                 sync.RWMutex
 	sseClients            []chan []byte
+	currentGenCloseCh     chan struct{}
 	beforeApplyCommitHook func()
 
 	// Android Patch state
@@ -112,10 +119,12 @@ type ControlServer struct {
 	androidTempDirs      []string
 
 	// Android Component Download state
-	componentDlMu       sync.Mutex
-	componentDlActive   bool
-	componentDlProgress patcher.DownloadProgress
-	componentDlCancelFn context.CancelFunc
+	componentDlMu         sync.Mutex
+	componentDlActive     bool
+	componentUninstalling bool
+	componentOpsInFlight  int
+	componentDlProgress   patcher.DownloadProgress
+	componentDlCancelFn   context.CancelFunc
 
 	// Side-effect hooks for system proxy, startup registration and android patcher (mockable in tests)
 	enablePACProxyFn    func(string) error
@@ -245,17 +254,24 @@ func (c *ControlServer) Start() error {
 	c.listenerGen++
 	c.running = true
 	c.closedChan = make(chan struct{})
+	genCh := make(chan struct{})
+	c.sseMu.Lock()
+	c.currentGenCloseCh = genCh
+	c.sseMu.Unlock()
 
-	c.startServe(ln, c.listenerGen)
+	c.startServe(ln, c.listenerGen, genCh)
 	return nil
 }
 
-func (c *ControlServer) startServe(ln net.Listener, gen uint64) {
+func (c *ControlServer) startServe(ln net.Listener, gen uint64, genCh <-chan struct{}) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", c.handleRoute)
 
 	srv := &http.Server{
 		Handler: mux,
+		BaseContext: func(net.Listener) context.Context {
+			return context.WithValue(context.Background(), controlServerMetaKey{}, controlServerMeta{done: genCh})
+		},
 	}
 	c.server = srv
 
@@ -294,19 +310,31 @@ func (c *ControlServer) ReloadListener(newPort int) error {
 	oldSrv := c.server
 
 	// 2. Set new listener and start new http.Server on the new port
+	newGenCh := make(chan struct{})
 	c.listener = newLn
 	c.listenerGen++
-	c.startServe(newLn, c.listenerGen)
 
-	// 3. Close any active SSE streams bound to the old port so oldSrv.Shutdown()
-	// completes immediately after in-flight short HTTP requests finish.
+	// 3. Close the old generation signal and any active SSE streams bound to the old port
+	// under sseMu so an in-flight handleSSE entering after this point rejects registration
+	// and oldSrv.Shutdown() completes promptly.
 	c.sseMu.Lock()
+	oldGenCh := c.currentGenCloseCh
+	c.currentGenCloseCh = newGenCh
 	oldSSEClients := c.sseClients
 	c.sseClients = nil
+	if oldGenCh != nil {
+		select {
+		case <-oldGenCh:
+		default:
+			close(oldGenCh)
+		}
+	}
 	c.sseMu.Unlock()
 	for _, ch := range oldSSEClients {
 		close(ch)
 	}
+
+	c.startServe(newLn, c.listenerGen, newGenCh)
 
 	// 4. Gracefully shut down old server in background so in-flight HTTP requests
 	// (specifically POST /api/config/apply that initiated this reload) can finish sending
@@ -389,10 +417,22 @@ func (c *ControlServer) Stop() {
 		_ = c.listener.Close()
 		c.listener = nil
 	}
-	select {
-	case <-c.closedChan:
-	default:
-		close(c.closedChan)
+	c.sseMu.Lock()
+	if c.currentGenCloseCh != nil {
+		select {
+		case <-c.currentGenCloseCh:
+		default:
+			close(c.currentGenCloseCh)
+		}
+		c.currentGenCloseCh = nil
+	}
+	c.sseMu.Unlock()
+	if c.closedChan != nil {
+		select {
+		case <-c.closedChan:
+		default:
+			close(c.closedChan)
+		}
 	}
 }
 
@@ -871,11 +911,14 @@ func (c *ControlServer) handleRoute(w http.ResponseWriter, req *http.Request) {
 				})
 				return
 			}
-			if err := c.proxySrv.Start(); err != nil {
+			c.applyMu.Lock()
+			startErr := c.proxySrv.Start()
+			c.applyMu.Unlock()
+			if startErr != nil {
 				c.sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
 					"ok":      false,
-					"error":   err.Error(),
-					"message": fmt.Sprintf("Failed to start proxy: %v", err),
+					"error":   startErr.Error(),
+					"message": fmt.Sprintf("Failed to start proxy: %v", startErr),
 					"status":  c.getRuntimeStatus(),
 				})
 				return
@@ -894,7 +937,9 @@ func (c *ControlServer) handleRoute(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 			if c.proxySrv != nil {
+				c.applyMu.Lock()
 				c.proxySrv.Stop()
+				c.applyMu.Unlock()
 			}
 			c.sendJSON(w, http.StatusOK, map[string]interface{}{
 				"ok":      true,
@@ -1421,11 +1466,14 @@ func (c *ControlServer) handleApplyConfig(w http.ResponseWriter, req *http.Reque
 
 	if controlNeedsReload {
 		if err := c.ReloadListener(candidate.ControlPort); err != nil {
+			// Roll back persisted config BEFORE rolling back listeners so any concurrent
+			// reader observes old config rather than rebinding to the failed candidate.
+			cfgErr := c.cfgMgr.Commit(oldCandidate)
 			var rollbackErr error
 			if proxyRebound && c.proxySrv != nil {
 				rollbackErr = c.proxySrv.ReloadListener(oldCandidate.GetEffectiveListenHost(), oldCandidate.ListenPort)
 			}
-			if cfgErr := c.cfgMgr.Commit(oldCandidate); rollbackErr == nil {
+			if rollbackErr == nil {
 				rollbackErr = cfgErr
 			} else if cfgErr != nil {
 				rollbackErr = fmt.Errorf("listener rollback: %v; config rollback: %v", rollbackErr, cfgErr)
@@ -1886,13 +1934,17 @@ func (c *ControlServer) handleCacheSlim(w http.ResponseWriter, req *http.Request
 }
 
 func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Request) {
-	taskID, cancelCh, ok := c.tryBeginCacheTask("boost")
+	c.cacheTaskMu.Lock()
+	taskID, cancelCh, ok := c.tryBeginCacheTaskLocked("boost")
 	if !ok {
+		c.cacheTaskMu.Unlock()
 		c.sendTaskConflict(w)
 		return
 	}
-
-	c.cacheTaskMu.Lock()
+	var workerGen uint64
+	if pool := c.cacheMgr.ResidentPool(); pool != nil {
+		workerGen = pool.StartGeneration()
+	}
 	c.boostProgress = cache.BoostProgress{State: cache.BoostStateLoading}
 	c.cacheTaskMu.Unlock()
 
@@ -1907,7 +1959,7 @@ func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Reques
 			c.finishCacheTask(taskID, "boost", finalStatus, finalCancelled, finalRes, "")
 		}()
 
-		res := c.cacheMgr.PrewarmBoostPoolWithProgress(c.stats, func(p cache.BoostProgress) {
+		res := c.cacheMgr.PrewarmBoostPoolWithGen(workerGen, c.stats, func(p cache.BoostProgress) {
 			c.cacheTaskMu.Lock()
 			if c.activeTaskID == taskID && c.boostProgress.State != cache.BoostStateDisabled {
 				c.boostProgress = p
@@ -1950,6 +2002,9 @@ func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Reques
 }
 
 func (c *ControlServer) handleCacheBoostDisable(w http.ResponseWriter, req *http.Request) {
+	// Serialize DisableBoost with handleCacheBoost's StartGeneration under cacheTaskMu
+	// (lock order: cacheTaskMu -> ResidentPool.lifecycleMu -> RAMBudget.mu -> lruShard.mu)
+	// so start and disable transitions are strictly ordered without clobbering or stale state.
 	c.cacheTaskMu.Lock()
 	if c.isBoosting && c.cacheCancelCh != nil {
 		select {
@@ -1958,11 +2013,7 @@ func (c *ControlServer) handleCacheBoostDisable(w http.ResponseWriter, req *http
 			close(c.cacheCancelCh)
 		}
 	}
-	c.cacheTaskMu.Unlock()
-
 	c.cacheMgr.DisableBoost()
-
-	c.cacheTaskMu.Lock()
 	c.boostProgress = cache.BoostProgress{State: cache.BoostStateDisabled, Done: true}
 	c.lastBoostResult = c.boostProgress
 	c.cacheTaskMu.Unlock()
@@ -2968,8 +3019,17 @@ func (c *ControlServer) handleSSE(w http.ResponseWriter, req *http.Request) {
 	logCh, unsubscribe := c.stats.SubscribeLogs()
 	defer unsubscribe()
 
+	meta, _ := req.Context().Value(controlServerMetaKey{}).(controlServerMeta)
 	sseCh := make(chan []byte, 64)
 	c.sseMu.Lock()
+	if meta.done != nil {
+		select {
+		case <-meta.done:
+			c.sseMu.Unlock()
+			return
+		default:
+		}
+	}
 	c.sseClients = append(c.sseClients, sseCh)
 	c.sseMu.Unlock()
 	defer func() {
@@ -2993,6 +3053,8 @@ func (c *ControlServer) handleSSE(w http.ResponseWriter, req *http.Request) {
 	for {
 		select {
 		case <-req.Context().Done():
+			return
+		case <-meta.done:
 			return
 		case <-closedCh:
 			return

@@ -464,13 +464,14 @@ func extractMacBundle(archivePath, stageDir string) (string, error) {
 
 func macBundleRoot(targetExe string) (string, error) {
 	sep := string(os.PathSeparator)
-	lower := strings.ToLower(filepath.Clean(targetExe))
+	cleanExe := filepath.Clean(targetExe)
+	lower := strings.ToLower(cleanExe)
 	marker := ".app" + sep
-	idx := strings.Index(lower, marker)
+	idx := strings.LastIndex(lower, marker)
 	if idx < 0 {
 		return "", fmt.Errorf("当前 macOS 程序路径不在 .app 包内，无法安全自动更新")
 	}
-	return filepath.Clean(targetExe[:idx+len(".app")]), nil
+	return filepath.Clean(cleanExe[:idx+len(".app")]), nil
 }
 
 func verifyArchiveSHA256(path, expected string) error {

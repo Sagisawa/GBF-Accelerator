@@ -125,6 +125,10 @@ func parseCA(certPEM, keyPEM []byte) (*x509.Certificate, *rsa.PrivateKey, error)
 		}
 		key = rsaKey
 	}
+	certPub, ok := cert.PublicKey.(*rsa.PublicKey)
+	if !ok || !certPub.Equal(&key.PublicKey) {
+		return nil, nil, fmt.Errorf("CA certificate public key does not match private key")
+	}
 	return cert, key, nil
 }
 
@@ -161,15 +165,58 @@ func generateCA(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, [
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 
-	if err := os.WriteFile(certPath, certPEM, 0644); err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to write CA certificate to %s: %w", certPath, err)
+	writeTemp := func(target string, data []byte, mode os.FileMode) (string, error) {
+		f, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".tmp.*")
+		if err != nil {
+			return "", err
+		}
+		tmpPath := f.Name()
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		if err := f.Chmod(mode); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
+		return tmpPath, nil
 	}
-	if err := os.WriteFile(keyPath, keyPEM, 0600); err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to write CA private key to %s: %w", keyPath, err)
+
+	tmpCert, err := writeTemp(certPath, certPEM, 0644)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to stage CA certificate for %s: %w", certPath, err)
 	}
-	if err := protectPrivateKeyFile(keyPath); err != nil {
+	defer func() {
+		if tmpCert != "" {
+			_ = os.Remove(tmpCert)
+		}
+	}()
+	tmpKey, err := writeTemp(keyPath, keyPEM, 0600)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to stage CA private key for %s: %w", keyPath, err)
+	}
+	defer func() {
+		if tmpKey != "" {
+			_ = os.Remove(tmpKey)
+		}
+	}()
+	if err := protectPrivateKeyFile(tmpKey); err != nil {
 		return nil, nil, nil, err
 	}
+	if err := os.Rename(tmpKey, keyPath); err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to write CA private key to %s: %w", keyPath, err)
+	}
+	tmpKey = ""
+	if err := os.Rename(tmpCert, certPath); err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to write CA certificate to %s: %w", certPath, err)
+	}
+	tmpCert = ""
 
 	parsedCert, err := x509.ParseCertificate(certDER)
 	if err != nil {

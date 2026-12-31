@@ -81,3 +81,21 @@ Cert 1: GBF Local Accelerator Root CA
 		t.Errorf("expected mixedTrusted output to return true for target, got false")
 	}
 }
+
+func TestCanTrustSettingsFallback(t *testing.T) {
+	shaNew := "1111111111111111111111111111111111111111"
+	shaOld := "2222222222222222222222222222222222222222"
+
+	if !canTrustSettingsFallback([]string{shaNew}, shaNew) {
+		t.Fatal("expected single matching CA to permit trust-settings fallback")
+	}
+	if canTrustSettingsFallback([]string{shaOld, shaNew}, shaNew) {
+		t.Fatal("expected duplicate CommonName CAs to reject CN-only trust-settings fallback")
+	}
+	if canTrustSettingsFallback([]string{shaOld}, shaNew) {
+		t.Fatal("expected non-matching SHA-1 to reject trust-settings fallback")
+	}
+	if canTrustSettingsFallback(nil, shaNew) {
+		t.Fatal("expected empty SHA list to reject trust-settings fallback")
+	}
+}
