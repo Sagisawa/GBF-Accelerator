@@ -6,7 +6,58 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 )
+
+type eofReader struct{}
+
+func (eofReader) Read([]byte) (int, error) { return 0, io.EOF }
+func (eofReader) ReadByte() (byte, error)  { return 0, io.EOF }
+
+var (
+	gzipReaderPool sync.Pool
+	scanBufPool    = sync.Pool{
+		New: func() any { return new([8192]byte) },
+	}
+)
+
+func acquireGzipReader(r io.Reader) (*gzip.Reader, error) {
+	if pooled := gzipReaderPool.Get(); pooled != nil {
+		gr := pooled.(*gzip.Reader)
+		if err := gr.Reset(r); err != nil {
+			_ = gr.Reset(eofReader{})
+			gzipReaderPool.Put(gr)
+			return nil, err
+		}
+		return gr, nil
+	}
+	return gzip.NewReader(r)
+}
+
+func releaseGzipReader(gr *gzip.Reader) error {
+	closeErr := gr.Close()
+	_ = gr.Reset(eofReader{})
+	gzipReaderPool.Put(gr)
+	return closeErr
+}
+
+// asciiLowerTrimSpace trims whitespace (matching bytes.TrimSpace) and ASCII-lowercases
+// up to len(buf) bytes into buf so isHTMLContent checks avoid bytes.ToLower heap allocations
+// and UTF-8 decoding on binary asset headers.
+func asciiLowerTrimSpace(buf *[512]byte, src []byte) []byte {
+	if len(src) > len(buf) {
+		src = src[:len(buf)]
+	}
+	trimmed := bytes.TrimSpace(src)
+	out := buf[:len(trimmed)]
+	for i, b := range trimmed {
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		out[i] = b
+	}
+	return out
+}
 
 var nonHtmlExts = []string{
 	".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".wav", ".webm",
@@ -74,10 +125,11 @@ func isOpaqueCompressedEncoding(contentEncoding string) bool {
 }
 
 func readerContainsNULByte(r io.Reader) (bool, error) {
-	var chunk [8192]byte
+	buf := scanBufPool.Get().(*[8192]byte)
+	defer scanBufPool.Put(buf)
 	for {
-		n, err := r.Read(chunk[:])
-		if n > 0 && containsNULByte(chunk[:n]) {
+		n, err := r.Read(buf[:])
+		if n > 0 && containsNULByte(buf[:n]) {
 			return true, nil
 		}
 		if err == io.EOF {
@@ -90,10 +142,11 @@ func readerContainsNULByte(r io.Reader) (bool, error) {
 }
 
 func readerIsAllZero(r io.Reader) (bool, error) {
-	var chunk [8192]byte
+	buf := scanBufPool.Get().(*[8192]byte)
+	defer scanBufPool.Put(buf)
 	for {
-		n, err := r.Read(chunk[:])
-		if n > 0 && !isAllZero(chunk[:n]) {
+		n, err := r.Read(buf[:])
+		if n > 0 && !isAllZero(buf[:n]) {
 			return false, nil
 		}
 		if err == io.EOF {
@@ -213,48 +266,49 @@ func readGzipSample(r io.Reader, buf []byte) (int, error) {
 }
 
 func validateCompleteGzipStream(cleanLower string, r io.Reader) bool {
-	gr, err := gzip.NewReader(r)
+	gr, err := acquireGzipReader(r)
 	if err != nil {
 		return false
 	}
 	var buf [512]byte
 	n, readErr := readGzipSample(gr, buf[:])
 	if readErr != nil && readErr != io.EOF {
-		_ = gr.Close()
+		_ = releaseGzipReader(gr)
 		return false
 	}
 	if n == 0 {
-		_ = gr.Close()
+		_ = releaseGzipReader(gr)
 		return false
 	}
 	isText := isTextAssetExtension(cleanLower)
 	if isAssetExtension(cleanLower) {
 		sample := buf[:n]
 		if isText && containsNULByte(sample) {
-			_ = gr.Close()
+			_ = releaseGzipReader(gr)
 			return false
 		}
-		sampleLower := bytes.TrimSpace(bytes.ToLower(sample))
+		var lowerBuf [512]byte
+		sampleLower := asciiLowerTrimSpace(&lowerBuf, sample)
 		if isHTMLContent(sampleLower) {
-			_ = gr.Close()
+			_ = releaseGzipReader(gr)
 			return false
 		}
 		if !checkMagicBytes(cleanLower, sample) {
-			_ = gr.Close()
+			_ = releaseGzipReader(gr)
 			return false
 		}
 	}
 	if isText {
 		hasNUL, scanErr := readerContainsNULByte(gr)
 		if scanErr != nil || hasNUL {
-			_ = gr.Close()
+			_ = releaseGzipReader(gr)
 			return false
 		}
 	} else if _, copyErr := io.Copy(io.Discard, gr); copyErr != nil {
-		_ = gr.Close()
+		_ = releaseGzipReader(gr)
 		return false
 	}
-	if closeErr := gr.Close(); closeErr != nil {
+	if closeErr := releaseGzipReader(gr); closeErr != nil {
 		return false
 	}
 	return true
@@ -301,7 +355,8 @@ func IsValidCacheContentWithEncoding(cleanPath, contentType, contentEncoding str
 		sample = data[:512]
 	}
 
-	sampleLower := bytes.TrimSpace(bytes.ToLower(sample))
+	var lowerBuf [512]byte
+	sampleLower := asciiLowerTrimSpace(&lowerBuf, sample)
 	if isHTMLContent(sampleLower) {
 		return false
 	}
@@ -331,13 +386,13 @@ func IsValidCacheSampleWithEncoding(cleanPath, contentType, contentEncoding stri
 	cleanLower := strings.ToLower(cleanPath)
 	if !isAssetExtension(cleanLower) {
 		if len(sample) >= 2 && sample[0] == 0x1f && sample[1] == 0x8b {
-			gr, err := gzip.NewReader(bytes.NewReader(sample))
+			gr, err := acquireGzipReader(bytes.NewReader(sample))
 			if err != nil {
 				return false
 			}
 			var buf [512]byte
 			n, readErr := readGzipSample(gr, buf[:])
-			_ = gr.Close()
+			_ = releaseGzipReader(gr)
 			if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
 				return false
 			}
@@ -348,13 +403,13 @@ func IsValidCacheSampleWithEncoding(cleanPath, contentType, contentEncoding stri
 
 	// If gzip compressed, attempt to decompress a prefix sample
 	if len(sample) >= 2 && sample[0] == 0x1f && sample[1] == 0x8b {
-		gr, err := gzip.NewReader(bytes.NewReader(sample))
+		gr, err := acquireGzipReader(bytes.NewReader(sample))
 		if err != nil {
 			return false
 		}
 		var buf [512]byte
 		n, readErr := readGzipSample(gr, buf[:])
-		_ = gr.Close()
+		_ = releaseGzipReader(gr)
 		if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
 			return false
 		}
@@ -365,7 +420,8 @@ func IsValidCacheSampleWithEncoding(cleanPath, contentType, contentEncoding stri
 		if isTextAssetExtension(cleanLower) && containsNULByte(decomp) {
 			return false
 		}
-		decompLower := bytes.TrimSpace(bytes.ToLower(decomp))
+		var lowerBuf [512]byte
+		decompLower := asciiLowerTrimSpace(&lowerBuf, decomp)
 		if isHTMLContent(decompLower) {
 			return false
 		}
@@ -387,7 +443,8 @@ func IsValidCacheSampleWithEncoding(cleanPath, contentType, contentEncoding stri
 	if len(sample) > 512 {
 		chunk = sample[:512]
 	}
-	chunkLower := bytes.TrimSpace(bytes.ToLower(chunk))
+	var lowerBuf [512]byte
+	chunkLower := asciiLowerTrimSpace(&lowerBuf, chunk)
 	if isHTMLContent(chunkLower) {
 		return false
 	}
@@ -463,7 +520,8 @@ func validateOpenedCacheStream(
 			}
 		}
 	}
-	sampleLower := bytes.TrimSpace(bytes.ToLower(head))
+	var lowerBuf [512]byte
+	sampleLower := asciiLowerTrimSpace(&lowerBuf, head)
 	if isHTMLContent(sampleLower) {
 		return cacheStreamCorrupted
 	}

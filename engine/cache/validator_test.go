@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -784,5 +785,81 @@ func TestProbeIOErrorDoesNotDelete_CommitDiskTempFileSetsVL_AndTOCTOUProtected(t
 		t.Fatalf("expected 0 body probes after AuditAndRepair promoted textValidated, got %d", probesAfterAuditHit-probesBeforeAuditHit)
 	}
 }
+
+func TestASCIILowerTrimSpaceMatchesHTMLDetection(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []byte
+		want bool
+	}{
+		{"uppercase_doctype", []byte("  \t\n<!DOCTYPE HTML><html></html>"), true},
+		{"unicode_space_prefix", []byte("\u00a0  <TITLE>502 BAD GATEWAY</TITLE>"), true},
+		{"mixed_case_503", []byte("Error: 503 Service Unavailable"), true},
+		{"non_ascii_binary_png", []byte("\x89PNG\r\n\x1a\n\xff\xfe\xc3\x80\x80\x90"), false},
+		{"normal_js", []byte("define([],function(){return '<!DOCTYPE html>';});"), false},
+	}
+	for _, tc := range cases {
+		var buf [512]byte
+		got := isHTMLContent(asciiLowerTrimSpace(&buf, tc.in))
+		if got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestGzipReaderPoolRecoveryAndConcurrency(t *testing.T) {
+	validJS := gzipBytes(bytes.Repeat([]byte("var a = 1;\n"), 1200))
+	nulTailJS := gzipBytes(append(bytes.Repeat([]byte("var b = 2;\n"), 1200), 0x00))
+	htmlGzip := gzipBytes([]byte("  <!DOCTYPE HTML><TITLE>503 Service</TITLE>"))
+	badHeader := []byte{0x1f, 0x8b, 0x08, 0x00, 0xff}
+	truncated := validJS[:len(validJS)-12]
+	emptyGzip := gzipBytes(nil)
+
+	// Sequential poison-then-valid checks.
+	for _, bad := range [][]byte{badHeader, truncated, emptyGzip, nulTailJS, htmlGzip} {
+		if IsValidCacheContent("/assets/js/bad.js", "application/javascript", bad) {
+			t.Fatalf("expected invalid gzip payload (len=%d) to fail", len(bad))
+		}
+		if !IsValidCacheContent("/assets/js/good.js", "application/javascript", validJS) {
+			t.Fatalf("expected valid gzip payload to pass after invalid len=%d", len(bad))
+		}
+	}
+
+	// Concurrent mixed valid/invalid validations exercise pool contention and Reset safety.
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 64; i++ {
+				if (i+id)%2 == 0 {
+					if !IsValidCacheContent("/assets/js/good.js", "application/javascript", validJS) {
+						t.Errorf("worker %d iter %d: expected valid gzip to pass", id, i)
+						return
+					}
+				} else {
+					if IsValidCacheContent("/assets/js/bad.js", "application/javascript", badHeader) {
+						t.Errorf("worker %d iter %d: expected bad header to fail", id, i)
+						return
+					}
+					if IsValidCacheContent("/assets/js/trunc.js", "application/javascript", truncated) {
+						t.Errorf("worker %d iter %d: expected truncated gzip to fail", id, i)
+						return
+					}
+					if IsValidCacheContent("/assets/js/nul.js", "application/javascript", nulTailJS) {
+						t.Errorf("worker %d iter %d: expected tail-NUL gzip to fail", id, i)
+						return
+					}
+					if IsValidCacheContent("/assets/js/html.js", "application/javascript", htmlGzip) {
+						t.Errorf("worker %d iter %d: expected HTML gzip to fail", id, i)
+						return
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
 
 
