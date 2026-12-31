@@ -247,7 +247,12 @@ func (s *ProxyServer) ensureH2Server() (*connFeedListener, *http.Server) {
 	return ln, srv
 }
 
-func (s *ProxyServer) stopH2Server() {
+type h2DetachedConn struct {
+	tlsConn *tls.Conn
+	rawConn net.Conn
+}
+
+func (s *ProxyServer) detachH2Server() (*connFeedListener, *http.Server, []h2DetachedConn) {
 	s.h2Mu.Lock()
 	ln := s.h2Listener
 	srv := s.h2Server
@@ -255,22 +260,42 @@ func (s *ProxyServer) stopH2Server() {
 	s.h2Server = nil
 	s.h2Mu.Unlock()
 
+	var conns []h2DetachedConn
+	s.h2Meta.Range(func(k, v any) bool {
+		dc := h2DetachedConn{}
+		if meta, ok := v.(h2ConnMeta); ok {
+			dc.rawConn = meta.rawConn
+		}
+		if c, ok := k.(*tls.Conn); ok {
+			dc.tlsConn = c
+		}
+		conns = append(conns, dc)
+		s.h2Meta.Delete(k)
+		return true
+	})
+	return ln, srv, conns
+}
+
+func (s *ProxyServer) closeDetachedH2Server(ln *connFeedListener, srv *http.Server, conns []h2DetachedConn) {
 	if ln != nil {
 		_ = ln.Close()
 	}
 	if srv != nil {
 		_ = srv.Close()
 	}
-	s.h2Meta.Range(func(k, v any) bool {
-		if meta, ok := v.(h2ConnMeta); ok && meta.rawConn != nil {
-			s.untrackConn(meta.rawConn)
+	for _, dc := range conns {
+		if dc.rawConn != nil {
+			s.untrackConn(dc.rawConn)
 		}
-		if c, ok := k.(*tls.Conn); ok {
-			_ = c.Close()
+		if dc.tlsConn != nil {
+			_ = dc.tlsConn.Close()
 		}
-		s.h2Meta.Delete(k)
-		return true
-	})
+	}
+}
+
+func (s *ProxyServer) stopH2Server() {
+	ln, srv, conns := s.detachH2Server()
+	s.closeDetachedH2Server(ln, srv, conns)
 }
 
 func (s *ProxyServer) handoffH2Conn(tlsConn *tls.Conn, rawConn net.Conn, targetHost string) bool {

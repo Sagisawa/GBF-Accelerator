@@ -38,6 +38,12 @@ import (
 	"gbf-proxy/updater"
 )
 
+type controlServerMetaKey struct{}
+
+type controlServerMeta struct {
+	done <-chan struct{}
+}
+
 type ControlServer struct {
 	cfgMgr      *config.Manager
 	certMgr     *cert.Manager
@@ -101,6 +107,7 @@ type ControlServer struct {
 	// Broadcasters for SSE custom events
 	sseMu                 sync.RWMutex
 	sseClients            []chan []byte
+	currentGenCloseCh     chan struct{}
 	beforeApplyCommitHook func()
 
 	// Android Patch state
@@ -245,17 +252,24 @@ func (c *ControlServer) Start() error {
 	c.listenerGen++
 	c.running = true
 	c.closedChan = make(chan struct{})
+	genCh := make(chan struct{})
+	c.sseMu.Lock()
+	c.currentGenCloseCh = genCh
+	c.sseMu.Unlock()
 
-	c.startServe(ln, c.listenerGen)
+	c.startServe(ln, c.listenerGen, genCh)
 	return nil
 }
 
-func (c *ControlServer) startServe(ln net.Listener, gen uint64) {
+func (c *ControlServer) startServe(ln net.Listener, gen uint64, genCh <-chan struct{}) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", c.handleRoute)
 
 	srv := &http.Server{
 		Handler: mux,
+		BaseContext: func(net.Listener) context.Context {
+			return context.WithValue(context.Background(), controlServerMetaKey{}, controlServerMeta{done: genCh})
+		},
 	}
 	c.server = srv
 
@@ -294,19 +308,31 @@ func (c *ControlServer) ReloadListener(newPort int) error {
 	oldSrv := c.server
 
 	// 2. Set new listener and start new http.Server on the new port
+	newGenCh := make(chan struct{})
 	c.listener = newLn
 	c.listenerGen++
-	c.startServe(newLn, c.listenerGen)
 
-	// 3. Close any active SSE streams bound to the old port so oldSrv.Shutdown()
-	// completes immediately after in-flight short HTTP requests finish.
+	// 3. Close the old generation signal and any active SSE streams bound to the old port
+	// under sseMu so an in-flight handleSSE entering after this point rejects registration
+	// and oldSrv.Shutdown() completes promptly.
 	c.sseMu.Lock()
+	oldGenCh := c.currentGenCloseCh
+	c.currentGenCloseCh = newGenCh
 	oldSSEClients := c.sseClients
 	c.sseClients = nil
+	if oldGenCh != nil {
+		select {
+		case <-oldGenCh:
+		default:
+			close(oldGenCh)
+		}
+	}
 	c.sseMu.Unlock()
 	for _, ch := range oldSSEClients {
 		close(ch)
 	}
+
+	c.startServe(newLn, c.listenerGen, newGenCh)
 
 	// 4. Gracefully shut down old server in background so in-flight HTTP requests
 	// (specifically POST /api/config/apply that initiated this reload) can finish sending
@@ -389,10 +415,22 @@ func (c *ControlServer) Stop() {
 		_ = c.listener.Close()
 		c.listener = nil
 	}
-	select {
-	case <-c.closedChan:
-	default:
-		close(c.closedChan)
+	c.sseMu.Lock()
+	if c.currentGenCloseCh != nil {
+		select {
+		case <-c.currentGenCloseCh:
+		default:
+			close(c.currentGenCloseCh)
+		}
+		c.currentGenCloseCh = nil
+	}
+	c.sseMu.Unlock()
+	if c.closedChan != nil {
+		select {
+		case <-c.closedChan:
+		default:
+			close(c.closedChan)
+		}
 	}
 }
 
@@ -2968,8 +3006,17 @@ func (c *ControlServer) handleSSE(w http.ResponseWriter, req *http.Request) {
 	logCh, unsubscribe := c.stats.SubscribeLogs()
 	defer unsubscribe()
 
+	meta, _ := req.Context().Value(controlServerMetaKey{}).(controlServerMeta)
 	sseCh := make(chan []byte, 64)
 	c.sseMu.Lock()
+	if meta.done != nil {
+		select {
+		case <-meta.done:
+			c.sseMu.Unlock()
+			return
+		default:
+		}
+	}
 	c.sseClients = append(c.sseClients, sseCh)
 	c.sseMu.Unlock()
 	defer func() {
@@ -2993,6 +3040,8 @@ func (c *ControlServer) handleSSE(w http.ResponseWriter, req *http.Request) {
 	for {
 		select {
 		case <-req.Context().Done():
+			return
+		case <-meta.done:
 			return
 		case <-closedCh:
 			return
