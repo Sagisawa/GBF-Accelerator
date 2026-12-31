@@ -119,10 +119,11 @@ type ControlServer struct {
 	androidTempDirs      []string
 
 	// Android Component Download state
-	componentDlMu       sync.Mutex
-	componentDlActive   bool
-	componentDlProgress patcher.DownloadProgress
-	componentDlCancelFn context.CancelFunc
+	componentDlMu         sync.Mutex
+	componentDlActive     bool
+	componentUninstalling bool
+	componentDlProgress   patcher.DownloadProgress
+	componentDlCancelFn   context.CancelFunc
 
 	// Side-effect hooks for system proxy, startup registration and android patcher (mockable in tests)
 	enablePACProxyFn    func(string) error
@@ -909,11 +910,14 @@ func (c *ControlServer) handleRoute(w http.ResponseWriter, req *http.Request) {
 				})
 				return
 			}
-			if err := c.proxySrv.Start(); err != nil {
+			c.applyMu.Lock()
+			startErr := c.proxySrv.Start()
+			c.applyMu.Unlock()
+			if startErr != nil {
 				c.sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
 					"ok":      false,
-					"error":   err.Error(),
-					"message": fmt.Sprintf("Failed to start proxy: %v", err),
+					"error":   startErr.Error(),
+					"message": fmt.Sprintf("Failed to start proxy: %v", startErr),
 					"status":  c.getRuntimeStatus(),
 				})
 				return
@@ -932,7 +936,9 @@ func (c *ControlServer) handleRoute(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 			if c.proxySrv != nil {
+				c.applyMu.Lock()
 				c.proxySrv.Stop()
+				c.applyMu.Unlock()
 			}
 			c.sendJSON(w, http.StatusOK, map[string]interface{}{
 				"ok":      true,
@@ -1459,11 +1465,14 @@ func (c *ControlServer) handleApplyConfig(w http.ResponseWriter, req *http.Reque
 
 	if controlNeedsReload {
 		if err := c.ReloadListener(candidate.ControlPort); err != nil {
+			// Roll back persisted config BEFORE rolling back listeners so any concurrent
+			// reader observes old config rather than rebinding to the failed candidate.
+			cfgErr := c.cfgMgr.Commit(oldCandidate)
 			var rollbackErr error
 			if proxyRebound && c.proxySrv != nil {
 				rollbackErr = c.proxySrv.ReloadListener(oldCandidate.GetEffectiveListenHost(), oldCandidate.ListenPort)
 			}
-			if cfgErr := c.cfgMgr.Commit(oldCandidate); rollbackErr == nil {
+			if rollbackErr == nil {
 				rollbackErr = cfgErr
 			} else if cfgErr != nil {
 				rollbackErr = fmt.Errorf("listener rollback: %v; config rollback: %v", rollbackErr, cfgErr)
@@ -1989,26 +1998,36 @@ func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Reques
 
 func (c *ControlServer) handleCacheBoostDisable(w http.ResponseWriter, req *http.Request) {
 	c.cacheTaskMu.Lock()
-	if c.isBoosting && c.cacheCancelCh != nil {
-		select {
-		case <-c.cacheCancelCh:
-		default:
-			close(c.cacheCancelCh)
+	cancelledTaskID := ""
+	if c.isBoosting {
+		cancelledTaskID = c.activeTaskID
+		if c.cacheCancelCh != nil {
+			select {
+			case <-c.cacheCancelCh:
+			default:
+				close(c.cacheCancelCh)
+			}
 		}
 	}
 	c.cacheTaskMu.Unlock()
 
 	c.cacheMgr.DisableBoost()
 
+	shouldUpdate := false
 	c.cacheTaskMu.Lock()
-	c.boostProgress = cache.BoostProgress{State: cache.BoostStateDisabled, Done: true}
-	c.lastBoostResult = c.boostProgress
+	if c.activeTaskID == "" || (cancelledTaskID != "" && c.activeTaskID == cancelledTaskID) {
+		c.boostProgress = cache.BoostProgress{State: cache.BoostStateDisabled, Done: true}
+		c.lastBoostResult = c.boostProgress
+		shouldUpdate = true
+	}
 	c.cacheTaskMu.Unlock()
 
-	c.broadcastEvent("boost_disabled", map[string]interface{}{
-		"state":          cache.BoostStateDisabled,
-		"resident_bytes": 0,
-	})
+	if shouldUpdate {
+		c.broadcastEvent("boost_disabled", map[string]interface{}{
+			"state":          cache.BoostStateDisabled,
+			"resident_bytes": 0,
+		})
+	}
 
 	c.stats.Log("INFO", "[CACHE-BOOST] RAM Boost closed, resident pool cleared and RAM budget returned")
 

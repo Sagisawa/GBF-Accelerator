@@ -377,6 +377,14 @@ func DownloadComponentsWithSpecs(
 	customURLs map[string]string,
 	progressFn func(DownloadProgress),
 ) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
+	}
 	if err := os.MkdirAll(toolsDir, 0755); err != nil {
 		prog := DownloadProgress{
 			Active: false,
@@ -437,10 +445,47 @@ func DownloadComponentsWithSpecs(
 		prog.CurrentFile = spec.FileName
 		targetPath := filepath.Join(toolsDir, spec.FileName)
 
-		// 1. If file already exists and passes SHA-256, skip re-download
+		// 1. If file already exists and passes SHA-256, verify any archive payload is also
+		// unpacked before skipping so a prior extraction failure cannot get stuck.
 		if fi, err := os.Stat(targetPath); err == nil && !fi.IsDir() && fi.Size() > 0 {
 			if spec.SHA256 != "" {
 				if existingSHA, err := ComputeFileSHA256(targetPath); err == nil && strings.EqualFold(existingSHA, spec.SHA256) {
+					if spec.ID == "platform-tools" && strings.HasSuffix(spec.FileName, ".zip") {
+						adbName := "adb"
+						if runtime.GOOS == "windows" {
+							adbName = "adb.exe"
+						}
+						if fiAdb, aErr := os.Stat(filepath.Join(toolsDir, "platform-tools", adbName)); aErr != nil || fiAdb.IsDir() || fiAdb.Size() == 0 {
+							if err := unzipArchive(targetPath, toolsDir); err != nil {
+								return fmt.Errorf("failed to extract %s: %w", spec.FileName, err)
+							}
+						}
+					} else if spec.ID == "jre" && strings.HasSuffix(spec.FileName, ".zip") {
+						jreDir := filepath.Join(config.GetBaseDir(), "jre")
+						javaName := "java"
+						if runtime.GOOS == "windows" {
+							javaName = "java.exe"
+						}
+						hasJava := false
+						_ = filepath.WalkDir(jreDir, func(p string, d os.DirEntry, wErr error) error {
+							if wErr != nil || d.IsDir() {
+								return nil
+							}
+							if d.Name() == javaName && filepath.Base(filepath.Dir(p)) == "bin" {
+								hasJava = true
+								return filepath.SkipAll
+							}
+							return nil
+						})
+						if !hasJava {
+							if err := os.MkdirAll(jreDir, 0755); err != nil {
+								return fmt.Errorf("failed to create jre directory: %w", err)
+							}
+							if err := unzipArchive(targetPath, jreDir); err != nil {
+								return fmt.Errorf("failed to extract %s: %w", spec.FileName, err)
+							}
+						}
+					}
 					prog.DownloadedBytes += spec.Size
 					prog.Percent = float64(prog.DownloadedBytes) / float64(totalTargetBytes) * 100
 					downloadedMap[spec.ID] = existingSHA
@@ -777,8 +822,7 @@ func DownloadComponentsWithSpecs(
 				return fmt.Errorf("checksum validation failed for %s: expected %s, got %s", spec.FileName, spec.SHA256, actualSHA)
 			}
 
-			// 5. Atomic rename to target
-			_ = os.Remove(targetPath)
+			// 5. Atomic rename to target (do not remove prior valid target before rename succeeds)
 			if err := os.Rename(tempPath, targetPath); err != nil {
 				cleanupTemp()
 				return fmt.Errorf("failed to finalize component %s: %w", spec.FileName, err)
@@ -916,6 +960,14 @@ func FindOrFetchHostApp(ctx context.Context, toolsDir string, exeDir string) (st
 	}
 
 	// Not found locally -> On-demand download from project Release assets
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
+	}
 	if err := os.MkdirAll(toolsDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create tools directory: %w", err)
 	}
@@ -968,7 +1020,6 @@ func FindOrFetchHostApp(ctx context.Context, toolsDir string, exeDir string) (st
 		return "", fmt.Errorf("downloaded Android app failed verification: %w", err)
 	}
 
-	_ = os.Remove(targetPath)
 	if err := os.Rename(tempPath, targetPath); err != nil {
 		return "", fmt.Errorf("failed to save Android app to target path: %w", err)
 	}
@@ -979,8 +1030,24 @@ func FindOrFetchHostApp(ctx context.Context, toolsDir string, exeDir string) (st
 // FetchCanonicalModule downloads the authoritative xposed-release.apk from GitHub Assets release,
 // validates its cryptographic SHA-256 against CanonicalModuleSHA256, and atomically places it into toolsDir.
 func FetchCanonicalModule(ctx context.Context, toolsDir string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+	}
 	if toolsDir == "" {
 		toolsDir = GetAndroidToolsDir()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
 	}
 	if err := os.MkdirAll(toolsDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create tools directory: %w", err)
@@ -1035,7 +1102,6 @@ func FetchCanonicalModule(ctx context.Context, toolsDir string) (string, error) 
 		return "", fmt.Errorf("canonical module hash mismatch: expected %s, got %s", CanonicalModuleSHA256, actualSHA)
 	}
 
-	_ = os.Remove(targetPath)
 	if err := os.Rename(tempPath, targetPath); err != nil {
 		return "", fmt.Errorf("failed to finalize canonical module to %s: %w", targetPath, err)
 	}

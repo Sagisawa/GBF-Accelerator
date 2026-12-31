@@ -430,6 +430,11 @@ func DownloadReleaseAsset(
 	if cancelCtx == nil {
 		cancelCtx = context.Background()
 	}
+	if _, hasDeadline := cancelCtx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		cancelCtx, cancel = context.WithTimeout(cancelCtx, 15*time.Minute)
+		defer cancel()
+	}
 
 	_ = os.MkdirAll(filepath.Dir(destPath), 0755)
 	partPath := destPath + ".part"
