@@ -37,11 +37,21 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 }
 
 type upstreamClients struct {
-	resolver *directResolver
-	peers    *directPeers
-	api      *http.Client
-	asset    *http.Client
-	proxy    string
+	resolver          *directResolver
+	peers             *directPeers
+	api               *http.Client
+	asset             *http.Client
+	proxy             string
+	insecure          bool
+	apiSessionCache   tls.ClientSessionCache
+	assetSessionCache tls.ClientSessionCache
+}
+
+func (u *upstreamClients) sessionCachesFor(proxy string, insecure bool) (tls.ClientSessionCache, tls.ClientSessionCache) {
+	if u != nil && u.proxy == proxy && u.insecure == insecure && u.apiSessionCache != nil && u.assetSessionCache != nil {
+		return u.apiSessionCache, u.assetSessionCache
+	}
+	return tls.NewLRUClientSessionCache(128), tls.NewLRUClientSessionCache(128)
 }
 
 func (u *upstreamClients) closeIdle() {
@@ -148,6 +158,10 @@ func buildUpstreamClients(c *config.Config, proxyURL string) *upstreamClients {
 }
 
 func buildUpstreamClientsWithDialer(c *config.Config, proxyURL string, directDial func(context.Context, string, string) (net.Conn, error)) *upstreamClients {
+	return buildUpstreamClientsWithCache(c, proxyURL, directDial, nil)
+}
+
+func buildUpstreamClientsWithCache(c *config.Config, proxyURL string, directDial func(context.Context, string, string) (net.Conn, error), prev *upstreamClients) *upstreamClients {
 	var proxyFunc func(*http.Request) (*url.URL, error)
 	var dialFunc func(context.Context, string, string) (net.Conn, error)
 	normalized := strings.TrimSpace(proxyURL)
@@ -216,13 +230,13 @@ func buildUpstreamClientsWithDialer(c *config.Config, proxyURL string, directDia
 	if directDial != nil {
 		baseDial = directDial
 	}
-	apiSessionCache := tls.NewLRUClientSessionCache(128)
-	assetSessionCache := tls.NewLRUClientSessionCache(128)
+	insecure := !c.VerifyUpstreamTLS || c.ShimakazeMode
+	apiSessionCache, assetSessionCache := prev.sessionCachesFor(normalized, insecure)
 
 	apiTr := &http.Transport{
 		Proxy: proxyFunc, DialContext: baseDial,
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: !c.VerifyUpstreamTLS || c.ShimakazeMode,
+			InsecureSkipVerify: insecure,
 			ClientSessionCache: apiSessionCache,
 		},
 		MaxConnsPerHost: apiMaxConn, MaxIdleConns: apiMaxConn, MaxIdleConnsPerHost: apiMaxIdle,
@@ -235,7 +249,7 @@ func buildUpstreamClientsWithDialer(c *config.Config, proxyURL string, directDia
 	assetTr := &http.Transport{
 		Proxy: proxyFunc, DialContext: baseDial,
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: !c.VerifyUpstreamTLS || c.ShimakazeMode,
+			InsecureSkipVerify: insecure,
 			ClientSessionCache: assetSessionCache,
 		},
 		MaxConnsPerHost: assetMaxConn, MaxIdleConns: assetMaxConn, MaxIdleConnsPerHost: assetMaxIdle,
@@ -267,7 +281,10 @@ func buildUpstreamClientsWithDialer(c *config.Config, proxyURL string, directDia
 			Transport: assetTr,
 			Timeout:   45 * time.Second,
 		},
-		proxy: normalized,
+		proxy:             normalized,
+		insecure:          insecure,
+		apiSessionCache:   apiSessionCache,
+		assetSessionCache: assetSessionCache,
 	}
 }
 
@@ -301,12 +318,12 @@ func (s *ProxyServer) updateClients(c *config.Config) {
 		}
 		primaryDial = peers.wrapDial(primaryDial)
 	}
-	newPrimary := buildUpstreamClientsWithDialer(c, primaryProxy, primaryDial)
+	newPrimary := buildUpstreamClientsWithCache(c, primaryProxy, primaryDial, oldPrimary)
 	newPrimary.peers = peers
 	newPrimary.resolver = resolver
 	var newBackup *upstreamClients
 	if backupProxy != "" {
-		newBackup = buildUpstreamClientsWithDialer(c, backupProxy, s.directDialContext)
+		newBackup = buildUpstreamClientsWithCache(c, backupProxy, s.directDialContext, oldBackup)
 	}
 
 	var newAssetOverride *http.Client
@@ -647,61 +664,88 @@ func (s *ProxyServer) tracedRequest(req *http.Request) *http.Request {
 	return s.tracedRequestWithCallback(req, nil)
 }
 
+type upstreamStageTrace struct {
+	stats        *telemetry.Stats
+	baseTime     time.Time
+	dnsStart     atomic.Int64
+	connStart    atomic.Int64
+	tlsStart     atomic.Int64
+	wroteReqAt   atomic.Int64
+	ttfbRecorded atomic.Bool
+}
+
+func (t *upstreamStageTrace) monoOffset() int64 {
+	d := time.Since(t.baseTime)
+	if d < 0 {
+		d = 0
+	}
+	return int64(d) + 1
+}
+
+func (t *upstreamStageTrace) onDNSStart(_ httptrace.DNSStartInfo) {
+	t.dnsStart.Store(t.monoOffset())
+}
+
+func (t *upstreamStageTrace) onDNSDone(info httptrace.DNSDoneInfo) {
+	if info.Err == nil {
+		if start := t.dnsStart.Swap(0); start > 0 {
+			t.stats.RecordUpstreamDNS(time.Duration(t.monoOffset() - start))
+		}
+	}
+}
+
+func (t *upstreamStageTrace) onConnectStart(_, _ string) {
+	t.connStart.Store(t.monoOffset())
+}
+
+func (t *upstreamStageTrace) onConnectDone(_, _ string, err error) {
+	if err == nil {
+		if start := t.connStart.Swap(0); start > 0 {
+			t.stats.RecordUpstreamConnect(time.Duration(t.monoOffset() - start))
+		}
+	}
+}
+
+func (t *upstreamStageTrace) onTLSHandshakeStart() {
+	t.tlsStart.Store(t.monoOffset())
+}
+
+func (t *upstreamStageTrace) onTLSHandshakeDone(_ tls.ConnectionState, err error) {
+	if err == nil {
+		if start := t.tlsStart.Swap(0); start > 0 {
+			t.stats.RecordUpstreamTLS(time.Duration(t.monoOffset() - start))
+		}
+	}
+}
+
+func (t *upstreamStageTrace) onWroteRequest(info httptrace.WroteRequestInfo) {
+	if info.Err == nil {
+		t.wroteReqAt.Store(t.monoOffset())
+	}
+}
+
+func (t *upstreamStageTrace) onGotFirstResponseByte() {
+	if start := t.wroteReqAt.Load(); start > 0 && t.ttfbRecorded.CompareAndSwap(false, true) {
+		t.stats.RecordUpstreamTTFB(time.Duration(t.monoOffset() - start))
+	}
+}
+
 func (s *ProxyServer) attachUpstreamStageTrace(trace *httptrace.ClientTrace) {
 	if trace == nil || s.stats == nil {
 		return
 	}
-	baseTime := time.Now()
-	monoOffset := func() int64 {
-		d := time.Since(baseTime)
-		if d < 0 {
-			d = 0
-		}
-		return int64(d) + 1
+	st := &upstreamStageTrace{
+		stats:    s.stats,
+		baseTime: time.Now(),
 	}
-	var dnsStart, connStart, tlsStart, wroteReqAt atomic.Int64
-	var ttfbRecorded atomic.Bool
-
-	trace.DNSStart = func(_ httptrace.DNSStartInfo) {
-		dnsStart.Store(monoOffset())
-	}
-	trace.DNSDone = func(info httptrace.DNSDoneInfo) {
-		if info.Err == nil {
-			if start := dnsStart.Swap(0); start > 0 {
-				s.stats.RecordUpstreamDNS(time.Duration(monoOffset() - start))
-			}
-		}
-	}
-	trace.ConnectStart = func(_, _ string) {
-		connStart.Store(monoOffset())
-	}
-	trace.ConnectDone = func(_, _ string, err error) {
-		if err == nil {
-			if start := connStart.Swap(0); start > 0 {
-				s.stats.RecordUpstreamConnect(time.Duration(monoOffset() - start))
-			}
-		}
-	}
-	trace.TLSHandshakeStart = func() {
-		tlsStart.Store(monoOffset())
-	}
-	trace.TLSHandshakeDone = func(_ tls.ConnectionState, err error) {
-		if err == nil {
-			if start := tlsStart.Swap(0); start > 0 {
-				s.stats.RecordUpstreamTLS(time.Duration(monoOffset() - start))
-			}
-		}
-	}
-	trace.WroteRequest = func(info httptrace.WroteRequestInfo) {
-		if info.Err == nil {
-			wroteReqAt.Store(monoOffset())
-		}
-	}
-	trace.GotFirstResponseByte = func() {
-		if start := wroteReqAt.Load(); start > 0 && ttfbRecorded.CompareAndSwap(false, true) {
-			s.stats.RecordUpstreamTTFB(time.Duration(monoOffset() - start))
-		}
-	}
+	trace.DNSStart = st.onDNSStart
+	trace.DNSDone = st.onDNSDone
+	trace.ConnectStart = st.onConnectStart
+	trace.ConnectDone = st.onConnectDone
+	trace.TLSHandshakeStart = st.onTLSHandshakeStart
+	trace.TLSHandshakeDone = st.onTLSHandshakeDone
+	trace.WroteRequest = st.onWroteRequest
+	trace.GotFirstResponseByte = st.onGotFirstResponseByte
 }
 
 func (s *ProxyServer) tracedRequestWithCallback(req *http.Request, onGotConn func(reused bool)) *http.Request {
@@ -753,6 +797,71 @@ func wrapAPITransportSingleAttempt(tr *http.Transport) {
 			return baseProxy(req)
 		}
 		return nil, nil
+	}
+}
+
+func readBoundedBody(initial []byte, body io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
+	if int64(len(initial)) > maxBytes {
+		return nil, true, nil
+	}
+	maxCap := int(maxBytes) + 1
+	var capSize int
+	switch {
+	case contentLength >= 0 && contentLength < maxBytes:
+		capSize = int(contentLength) + 1
+	case contentLength == maxBytes:
+		capSize = maxCap
+	case contentLength > maxBytes:
+		// Avoid eagerly allocating maxRAMItemSize+1 when an oversized body may
+		// fail or truncate early; grow lazily if it actually keeps streaming.
+		capSize = 64 * 1024
+		if capSize > maxCap {
+			capSize = maxCap
+		}
+	case len(initial) > 0:
+		// Callers entering the post-4KiB fallback always have >4KiB bodies;
+		// start at 16KiB+1 so 4-16KiB chunked/gzip payloads fit in one buffer.
+		capSize = 16*1024 + 1
+		if capSize > maxCap {
+			capSize = maxCap
+		}
+	default:
+		capSize = maxCap
+	}
+	if capSize < len(initial) {
+		capSize = len(initial)
+	}
+	buf := make([]byte, len(initial), capSize)
+	copy(buf, initial)
+	rem := maxBytes - int64(len(initial))
+	limited := io.LimitReader(body, rem+1)
+	for {
+		if len(buf) == cap(buf) {
+			if len(buf) >= maxCap {
+				return buf, true, nil
+			}
+			nextCap := cap(buf) * 2
+			if nextCap > maxCap {
+				nextCap = maxCap
+			}
+			next := make([]byte, len(buf), nextCap)
+			copy(next, buf)
+			buf = next
+		}
+		n, err := limited.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			overflow := int64(len(buf)) > maxBytes
+			if !overflow && len(buf) > 0 && cap(buf) > len(buf)*2 {
+				compact := make([]byte, len(buf))
+				copy(compact, buf)
+				buf = compact
+			}
+			return buf, overflow, nil
+		}
+		if err != nil {
+			return buf, false, err
+		}
 	}
 }
 
@@ -2783,13 +2892,13 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 		// Case 1: Known small asset: execute batch mode
 		if resp.ContentLength >= 0 && resp.ContentLength <= smallAssetThreshold {
 			limitBytes := smallAssetThreshold
-			data, err := io.ReadAll(io.LimitReader(resp.Body, limitBytes+1))
+			data, overflow, err := readBoundedBody(nil, resp.Body, resp.ContentLength, limitBytes)
 			if err != nil {
 				finishUpstream(err, time.Since(fetchStart))
 				return nil, err
 			}
 			finishUpstream(nil, time.Since(fetchStart))
-			if int64(len(data)) > limitBytes {
+			if overflow {
 				return nil, fmt.Errorf("asset exceeded batch limit")
 			}
 
@@ -2879,23 +2988,18 @@ func (s *ProxyServer) serveStaticAssetCore(w io.Writer, req *http.Request, targe
 		if !cache.CanEarlyStreamWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), initialChunk) {
 			// Early check rejected (e.g. HTML error page or magic byte mismatch, or uncertain gzip):
 			// Conservative bounded fallback up to maxRAMItemSize
-			remLimit := maxRAMItemSize - int64(len(initialChunk))
-			if remLimit < 0 {
-				remLimit = 0
-			}
-			rest, rErr := io.ReadAll(io.LimitReader(resp.Body, remLimit+1))
+			fullData, overflow, rErr := readBoundedBody(initialChunk, resp.Body, resp.ContentLength, maxRAMItemSize)
 			if rErr != nil {
 				finishUpstream(rErr, time.Since(fetchStart))
 				return nil, rErr
 			}
 			finishUpstream(nil, time.Since(fetchStart))
-			if int64(len(rest)) > remLimit {
+			if overflow {
 				if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 					return fb, nil
 				}
 				return nil, fmt.Errorf("invalid cache content")
 			}
-			fullData := append(initialChunk, rest...)
 			if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), fullData) {
 				if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 					return fb, nil
@@ -4132,7 +4236,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 
 	// Fast path for small assets whose Content-Length is known and <= 16KB
 	if resp.ContentLength >= 0 && resp.ContentLength <= smallAssetThreshold {
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, smallAssetThreshold+1))
+		data, overflow, readErr := readBoundedBody(nil, resp.Body, resp.ContentLength, smallAssetThreshold)
 		totalElapsed := time.Since(fetchStart)
 		if readErr != nil {
 			finishUpstream(readErr, totalElapsed)
@@ -4140,7 +4244,7 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 			return !req.Close
 		}
 		finishUpstream(statusErr, totalElapsed)
-		if int64(len(data)) > smallAssetThreshold {
+		if overflow {
 			writeHTTPResponse(w, http.StatusBadGateway, nil, nil, false, req.Close)
 			return !req.Close
 		}
@@ -4226,25 +4330,20 @@ func (s *ProxyServer) streamAndCacheUpstream200(
 
 	// Early validation check
 	if !cache.CanEarlyStreamWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), initialChunk) {
-		remLimit := maxRAMItemSize - int64(len(initialChunk))
-		if remLimit < 0 {
-			remLimit = 0
-		}
-		rest, rErr := io.ReadAll(io.LimitReader(resp.Body, remLimit+1))
+		fullData, overflow, rErr := readBoundedBody(initialChunk, resp.Body, resp.ContentLength, maxRAMItemSize)
 		if rErr != nil {
 			finishUpstream(rErr, time.Since(fetchStart))
 			writeHTTPResponse(w, http.StatusBadGateway, nil, nil, false, req.Close)
 			return !req.Close
 		}
 		finishUpstream(statusErr, time.Since(fetchStart))
-		if int64(len(rest)) > remLimit {
+		if overflow {
 			if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 				return s.serveRangeFromFallbackItem(w, req, fb, false)
 			}
 			writeHTTPResponse(w, http.StatusBadGateway, nil, nil, false, req.Close)
 			return !req.Close
 		}
-		fullData := append(initialChunk, rest...)
 		if !cache.IsValidCacheContentWithEncoding(cleanPath, ct, resp.Header.Get("Content-Encoding"), fullData) {
 			if fb, _ := s.cacheMgr.GetFallback(req.URL.Path); fb != nil {
 				return s.serveRangeFromFallbackItem(w, req, fb, false)
