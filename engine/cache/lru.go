@@ -174,6 +174,13 @@ func (s *lruShard) setMaxBytes(maxBytes int64) {
 	defer s.mu.Unlock()
 	oldBytes := s.probBytes + s.protBytes
 	s.calcCapacities(maxBytes)
+	if maxBytes <= 0 {
+		if len(s.items) > 0 || oldBytes > 0 {
+			s.resetLocked()
+			s.updateDelta(oldBytes)
+		}
+		return
+	}
 	s.demoteProtected()
 	s.evictProbation()
 	s.updateDelta(oldBytes)

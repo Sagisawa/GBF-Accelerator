@@ -508,6 +508,20 @@ func DownloadComponentsWithSpecs(
 			if spec.SHA256 != "" {
 				if existingSHA, err := ComputeFileSHA256(targetPath); err == nil && strings.EqualFold(existingSHA, spec.SHA256) {
 					if err := extractComponentArchive(toolsDir, targetPath, spec, true, ""); err != nil {
+						prog.Active = false
+						prog.Stage = "error"
+						if IsPermissionError(err) {
+							prog.Error = ErrPermissionUserNotice
+							prog.ErrorDetails = err.Error()
+							prog.IsPermissionErr = true
+						} else {
+							prog.Error = err.Error()
+							prog.ErrorDetails = ""
+							prog.IsPermissionErr = false
+						}
+						if progressFn != nil {
+							progressFn(prog)
+						}
 						return err
 					}
 					prog.DownloadedBytes += spec.Size
@@ -799,12 +813,10 @@ func DownloadComponentsWithSpecs(
 			actualSHA := hex.EncodeToString(hasher.Sum(nil))
 			if spec.SHA256 == "" {
 				cleanupTemp()
-				_ = os.Remove(targetPath)
 				return fmt.Errorf("missing expected SHA-256 checksum for %s", spec.FileName)
 			}
 			if !strings.EqualFold(actualSHA, spec.SHA256) {
 				cleanupTemp()
-				_ = os.Remove(targetPath)
 				return fmt.Errorf("checksum validation failed for %s: expected %s, got %s", spec.FileName, spec.SHA256, actualSHA)
 			}
 

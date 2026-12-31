@@ -88,6 +88,23 @@ func TestLRUCache_ZeroCapacityEvictsAndRejectsAdmission(t *testing.T) {
 		t.Fatalf("expected zero-size entry rejected when per-shard maxBytes==0")
 	}
 
+	// Pre-existing zero-size entry inserted while capacity > 0 must be evicted when shrunk to 0.
+	c.SetMaxBytes(16 * 1024 * 1024)
+	c.Set("k0_existing", &CacheItem{Key: "k0_existing", Data: nil, Size: 0})
+	if !c.Contains("k0_existing") {
+		t.Fatalf("expected zero-size entry accepted while capacity > 0")
+	}
+	c.SetMaxBytes(0)
+	if c.Contains("k0_existing") {
+		t.Fatalf("expected existing zero-size entry evicted after SetMaxBytes(0)")
+	}
+	c.SetMaxBytes(16 * 1024 * 1024)
+	c.Set("k0_subshard", &CacheItem{Key: "k0_subshard", Data: nil, Size: 0})
+	c.SetMaxBytes(10) // perShard == 0 on 16-shard cache
+	if c.Contains("k0_subshard") {
+		t.Fatalf("expected existing zero-size entry evicted when per-shard capacity shrinks to 0")
+	}
+
 	// NewLRUCache(0) must also disable admission instead of acting unlimited.
 	zero := NewLRUCache(0)
 	zero.Set("z", item)
@@ -211,5 +228,34 @@ func TestMetaIndex_StaleLoadDoesNotClobberCompleteFlag(t *testing.T) {
 	}
 	if mgr.metaIndexComplete.Load() {
 		t.Fatalf("expected metaIndexComplete to remain false for stale generation load")
+	}
+	if mgr.metaIndexLoaded.Load() {
+		t.Fatalf("expected metaIndexLoaded to remain false for stale generation load")
+	}
+}
+
+func TestResidentPool_ApplyTotalBudgetShrinksInSinglePass(t *testing.T) {
+	slru := NewLRUCache(16 * 1024 * 1024)
+	budget := NewRAMBudget(16*1024*1024, slru)
+	pool := NewResidentPool(budget)
+
+	gen := pool.StartGeneration()
+	if !pool.TryAcquireBudget(10*1024*1024, gen) {
+		t.Fatal("expected TryAcquireBudget(10MB) to succeed")
+	}
+	newTotal := int64(4 * 1024 * 1024)
+	pool.ApplyTotalBudget(newTotal, slru)
+
+	if pool.Enabled() {
+		t.Fatal("expected pool disabled when shrinking below resident bytes")
+	}
+	if got := budget.ResidentBytes(); got != 0 {
+		t.Fatalf("expected resident bytes 0, got %d", got)
+	}
+	if got := budget.TotalBudget(); got != newTotal {
+		t.Fatalf("expected total budget %d, got %d", newTotal, got)
+	}
+	if got := slru.MaxBytes(); got != newTotal {
+		t.Fatalf("expected SLRU maxBytes %d, got %d", newTotal, got)
 	}
 }

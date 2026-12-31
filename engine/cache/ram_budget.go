@@ -160,6 +160,25 @@ func (b *RAMBudget) ResetResident(slru *LRUCache) {
 	}
 }
 
+// ResetResidentAndSetTotalBudget clears residentBytes, updates totalBudget, and
+// resizes the SLRU cache in a single lock acquisition and single shard pass.
+func (b *RAMBudget) ResetResidentAndSetTotalBudget(totalBytes int64, slru *LRUCache) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if totalBytes < 0 {
+		totalBytes = 0
+	}
+	b.residentBytes = 0
+	b.totalBudget = totalBytes
+	s := slru
+	if s == nil {
+		s = b.slru
+	}
+	if s != nil {
+		s.SetMaxBytes(b.totalBudget)
+	}
+}
+
 // SyncSLRU adjusts the SLRU capacity to ensure:
 //
 //	targetSLRU = max(0, totalBudget - residentBytes)

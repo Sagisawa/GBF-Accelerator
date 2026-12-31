@@ -571,6 +571,15 @@ func (c *ControlServer) handleAndroidPatch(w http.ResponseWriter, req *http.Requ
 		})
 		return
 	}
+	if c.componentDlActive {
+		c.componentDlMu.Unlock()
+		c.androidPatchMu.Unlock()
+		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
+			"ok":    false,
+			"error": "组件或环境安装任务正在进行中，请等待完成",
+		})
+		return
+	}
 	c.componentDlMu.Unlock()
 	c.androidPatchStatus.Running = true
 	c.androidPatchMu.Unlock()
@@ -821,14 +830,22 @@ func (c *ControlServer) beginComponentDlLocked(cancel context.CancelFunc) {
 	}
 }
 
-func (c *ControlServer) tryBeginComponentDl(cancel context.CancelFunc) bool {
+func (c *ControlServer) tryBeginComponentDl(cancel context.CancelFunc) (bool, string) {
+	c.androidPatchMu.Lock()
+	defer c.androidPatchMu.Unlock()
+	if c.androidPatchStatus.Running {
+		return false, "已有正在进行的 Patch 任务，请等待完成后再操作"
+	}
 	c.componentDlMu.Lock()
 	defer c.componentDlMu.Unlock()
-	if c.componentDlActive || c.componentUninstalling {
-		return false
+	if c.componentUninstalling {
+		return false, "Android 环境正在卸载中，请稍后再试"
+	}
+	if c.componentDlActive {
+		return false, "组件或环境安装任务正在进行中"
 	}
 	c.beginComponentDlLocked(cancel)
-	return true
+	return true, ""
 }
 
 func (c *ControlServer) finishComponentDl(err error) {
@@ -877,12 +894,13 @@ func (c *ControlServer) handleAndroidComponentsDownload(w http.ResponseWriter, r
 	exeDir := c.getExeDir()
 	patcher.SetUpstreamProxy(c.cfgMgr.GetEffectiveUpstreamProxy())
 
-	c.componentDlMu.Lock()
-	if c.componentDlActive || c.componentUninstalling {
-		c.componentDlMu.Unlock()
+	// Atomically check patch/uninstall/download state and mark active to close TOCTOU window
+	ctx, cancel := context.WithCancel(context.Background())
+	if ok, msg := c.tryBeginComponentDl(cancel); !ok {
+		cancel()
 		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
 			"ok":    false,
-			"error": "组件下载任务正在进行中",
+			"error": msg,
 		})
 		return
 	}
@@ -890,7 +908,8 @@ func (c *ControlServer) handleAndroidComponentsDownload(w http.ResponseWriter, r
 	if !body.Force {
 		_, allVerified, _, _ := patcher.CheckComponents(toolsDir, exeDir)
 		if allVerified {
-			c.componentDlMu.Unlock()
+			c.finishComponentDl(nil)
+			cancel()
 			c.sendJSON(w, http.StatusOK, map[string]interface{}{
 				"ok":                true,
 				"already_installed": true,
@@ -899,11 +918,6 @@ func (c *ControlServer) handleAndroidComponentsDownload(w http.ResponseWriter, r
 			return
 		}
 	}
-
-	// Atomically mark active to close TOCTOU race window
-	ctx, cancel := context.WithCancel(context.Background())
-	c.beginComponentDlLocked(cancel)
-	c.componentDlMu.Unlock()
 
 	// Pre-flight write access check on Windows
 	if err := patcher.CheckAndroidEnvironmentWriteAccess(); err != nil {
@@ -1316,22 +1330,38 @@ func (c *ControlServer) handleAndroidAdbDownloadTools(w http.ResponseWriter, req
 	toolsDir := patcher.GetAndroidToolsDir()
 	patcher.SetUpstreamProxy(c.cfgMgr.GetEffectiveUpstreamProxy())
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
-	if !c.tryBeginComponentDl(cancel) {
+	if ok, msg := c.tryBeginComponentDl(cancel); !ok {
 		cancel()
 		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
 			"ok":    false,
-			"error": "组件或环境安装任务正在进行中",
+			"error": msg,
 		})
 		return
 	}
 
-	var dlErr error
+	var (
+		dlErr    error
+		panicked any
+	)
 	defer cancel()
 	defer func() {
+		if r := recover(); r != nil {
+			panicked = r
+			dlErr = fmt.Errorf("下载平台工具发生异常: %v", r)
+		}
 		c.finishComponentDl(dlErr)
+		if panicked != nil {
+			panic(panicked)
+		}
 	}()
 
-	adbPath, err := patcher.DownloadPlatformTools(ctx, toolsDir, "", nil)
+	adbPath, err := patcher.DownloadPlatformTools(ctx, toolsDir, "", func(curBytes, totalBytes int64, percent float64) {
+		c.componentDlMu.Lock()
+		c.componentDlProgress.DownloadedBytes = curBytes
+		c.componentDlProgress.TotalBytes = totalBytes
+		c.componentDlProgress.Percent = percent
+		c.componentDlMu.Unlock()
+	})
 	dlErr = err
 	if err != nil {
 		status := http.StatusInternalServerError
@@ -1374,6 +1404,31 @@ func (c *ControlServer) handleAndroidAdbInstallHostApp(w http.ResponseWriter, re
 		c.sendJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "Invalid ADB device serial"})
 		return
 	}
+
+	c.componentDlMu.Lock()
+	if c.componentUninstalling {
+		c.componentDlMu.Unlock()
+		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
+			"ok":    false,
+			"error": "Android 环境正在卸载中，请稍后再试",
+		})
+		return
+	}
+	if c.componentDlActive {
+		c.componentDlMu.Unlock()
+		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
+			"ok":    false,
+			"error": "组件或环境安装任务正在进行中，请等待完成",
+		})
+		return
+	}
+	c.componentOpsInFlight++
+	c.componentDlMu.Unlock()
+	defer func() {
+		c.componentDlMu.Lock()
+		c.componentOpsInFlight--
+		c.componentDlMu.Unlock()
+	}()
 
 	toolsDir := patcher.GetAndroidToolsDir()
 	exeDir := c.getExeDir()
@@ -1594,11 +1649,11 @@ func (c *ControlServer) handleAndroidEnvInstallAll(w http.ResponseWriter, req *h
 
 	// Atomically check and mark active to close TOCTOU race window
 	ctx, cancel := context.WithCancel(context.Background())
-	if !c.tryBeginComponentDl(cancel) {
+	if ok, msg := c.tryBeginComponentDl(cancel); !ok {
 		cancel()
 		c.sendJSON(w, http.StatusConflict, map[string]interface{}{
 			"ok":    false,
-			"error": "组件或环境安装任务正在进行中",
+			"error": msg,
 		})
 		return
 	}
@@ -1643,7 +1698,7 @@ func (c *ControlServer) handleAndroidEnvUninstallAll(w http.ResponseWriter, req 
 		return
 	}
 	c.componentDlMu.Lock()
-	if c.componentDlActive || c.componentUninstalling {
+	if c.componentDlActive || c.componentUninstalling || c.componentOpsInFlight > 0 {
 		c.componentDlMu.Unlock()
 		c.androidPatchMu.Unlock()
 		c.sendJSON(w, http.StatusConflict, map[string]interface{}{

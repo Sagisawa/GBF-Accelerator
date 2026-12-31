@@ -131,3 +131,47 @@ func TestStop_CleansUpDetachedH2AndWorksAfterDoubleFailureState(t *testing.T) {
 	srv.h2Mu.Unlock()
 	srv.stopH2Server()
 }
+
+func TestDetachH2Server_ClosesListenerAndDrainsQueuedConn(t *testing.T) {
+	cfgMgr := config.NewManager("")
+	stats := telemetry.NewStats()
+	defer stats.Close()
+	srv := NewProxyServer(cfgMgr, nil, nil, stats)
+
+	ln := newConnFeedListener()
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+
+	// Seed a queued connection that has not been accepted by http.Server.Serve yet.
+	srv.h2Meta.Store(c1, h2ConnMeta{rawConn: c1})
+	if !ln.Enqueue(c1) {
+		t.Fatal("expected initial Enqueue to succeed")
+	}
+
+	srv.h2Mu.Lock()
+	srv.h2Listener = ln
+	srv.h2Mu.Unlock()
+
+	detachedLn, detachedSrv, conns := srv.detachH2Server()
+
+	// A late handoffH2Conn holding the detached listener must fail Enqueue immediately
+	// because detachH2Server closed ln before sweeping h2Meta and draining ln.ch.
+	late1, late2 := net.Pipe()
+	defer late1.Close()
+	defer late2.Close()
+	if detachedLn.Enqueue(late1) {
+		t.Fatal("expected Enqueue on detached listener to fail immediately after detachH2Server")
+	}
+
+	srv.closeDetachedH2Server(detachedLn, detachedSrv, conns)
+
+	// Queued c1 must be drained, removed from h2Meta, and closed.
+	if _, ok := srv.h2Meta.Load(c1); ok {
+		t.Fatal("expected drained connection removed from h2Meta")
+	}
+	_ = c2.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	var b [1]byte
+	if _, err := c2.Read(b[:]); err == nil {
+		t.Fatal("expected queued connection c1 to be closed by detach+close")
+	}
+}

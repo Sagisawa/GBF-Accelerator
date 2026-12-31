@@ -242,7 +242,11 @@ func (m *Manager) loadMetaIndexFromBase(base string, expectedGen uint64) int {
 		m.persistMu.RUnlock()
 	}
 	if loaded > 0 {
-		m.metaIndexLoaded.Store(true)
+		m.persistMu.RLock()
+		if m.generation == expectedGen {
+			m.metaIndexLoaded.Store(true)
+		}
+		m.persistMu.RUnlock()
 	}
 	return loaded
 }
@@ -311,12 +315,19 @@ func (m *Manager) saveMetaIndex(blocking bool) error {
 	}
 
 	m.persistMu.RLock()
+	m.mu.RLock()
+	curBase := m.cacheBase
+	m.mu.RUnlock()
+	if curBase != base {
+		m.persistMu.RUnlock()
+		return nil
+	}
 	expectedGen := m.generation
-	m.persistMu.RUnlock()
-
-	// Clear dirty flag before snapshotting shards so any concurrent write or delete
-	// occurring after our snapshot loop re-marks metaIndexDirty = true.
+	// Clear dirty flag before snapshotting shards (while holding persistMu.RLock) so
+	// concurrent writes after the snapshot loop re-mark dirty, while a stale save cannot
+	// wipe a dirty mark set after a concurrent base or generation switch.
 	m.metaIndexDirty.Store(false)
+	m.persistMu.RUnlock()
 
 	type kvEntry struct {
 		key string
@@ -395,7 +406,7 @@ func (m *Manager) saveMetaIndex(blocking bool) error {
 	m.persistMu.RLock()
 	defer m.persistMu.RUnlock()
 	m.mu.RLock()
-	curBase := m.cacheBase
+	curBase = m.cacheBase
 	m.mu.RUnlock()
 	if curBase != base || m.generation != expectedGen {
 		return nil

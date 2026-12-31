@@ -357,3 +357,34 @@ func BenchmarkLongRunningMixedWorkload(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkSaveRAM_ColdFullRing measures SaveRAM write latency and allocations
+// when unique keys keep the 16x4096 tokenShard invalidation rings completely full.
+func BenchmarkSaveRAM_ColdFullRing(b *testing.B) {
+	tempDir := b.TempDir()
+	mgr := NewManager(tempDir, 128)
+	defer mgr.Close()
+
+	payload := makeFakeJS(16 * 1024)
+	headers := map[string]string{"content-type": "application/javascript"}
+
+	// Warm all 16 tokenShard rings past maxInvalidSeqEntries (16 * 4096 = 65536).
+	for i := 0; i < tokenShardCount*maxInvalidSeqEntries; i++ {
+		shard, canonKey := mgr.tokenShardFor("gbf", fmt.Sprintf("assets/js/ring_seed_%d.js", i))
+		shard.mu.Lock()
+		bumpInvalidateTokenLocked(shard, canonKey)
+		shard.mu.Unlock()
+	}
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		path := fmt.Sprintf("/assets/js/cold_%d.js", i)
+		_, ok := mgr.SaveRAM(path, headers, payload)
+		if !ok {
+			b.Fatalf("SaveRAM failed at %d", i)
+		}
+	}
+}

@@ -39,10 +39,7 @@ func (c *ControlServer) setTaskFlagLocked(taskType string, val bool) {
 	}
 }
 
-func (c *ControlServer) tryBeginCacheTask(taskType string) (string, chan struct{}, bool) {
-	c.cacheTaskMu.Lock()
-	defer c.cacheTaskMu.Unlock()
-
+func (c *ControlServer) tryBeginCacheTaskLocked(taskType string) (string, chan struct{}, bool) {
 	if c.hasActiveCacheTaskLocked() {
 		return "", nil, false
 	}
@@ -59,6 +56,12 @@ func (c *ControlServer) tryBeginCacheTask(taskType string) (string, chan struct{
 	c.setTaskFlagLocked(taskType, true)
 
 	return taskID, cancelCh, true
+}
+
+func (c *ControlServer) tryBeginCacheTask(taskType string) (string, chan struct{}, bool) {
+	c.cacheTaskMu.Lock()
+	defer c.cacheTaskMu.Unlock()
+	return c.tryBeginCacheTaskLocked(taskType)
 }
 
 func (c *ControlServer) finishCacheTask(taskID, taskType, status string, cancelled bool, result interface{}, errMsg string) {

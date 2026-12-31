@@ -248,7 +248,7 @@ func (s *ProxyServer) ensureH2Server() (*connFeedListener, *http.Server) {
 }
 
 type h2DetachedConn struct {
-	tlsConn *tls.Conn
+	conn    net.Conn
 	rawConn net.Conn
 }
 
@@ -260,14 +260,41 @@ func (s *ProxyServer) detachH2Server() (*connFeedListener, *http.Server, []h2Det
 	s.h2Server = nil
 	s.h2Mu.Unlock()
 
+	if ln != nil {
+		// Close ln before draining ln.ch and sweeping h2Meta so any concurrent
+		// handoffH2Conn holding the detached listener fails Enqueue and cleans up
+		// its own h2Meta entry instead of leaving a stranded connection behind.
+		_ = ln.Close()
+	}
+
 	var conns []h2DetachedConn
+	if ln != nil {
+	drainLoop:
+		for {
+			select {
+			case c := <-ln.ch:
+				var raw net.Conn
+				if v, ok := s.h2Meta.LoadAndDelete(c); ok {
+					if meta, ok2 := v.(h2ConnMeta); ok2 {
+						raw = meta.rawConn
+					}
+				}
+				if c != nil || raw != nil {
+					conns = append(conns, h2DetachedConn{conn: c, rawConn: raw})
+				}
+			default:
+				break drainLoop
+			}
+		}
+	}
+
 	s.h2Meta.Range(func(k, v any) bool {
 		dc := h2DetachedConn{}
 		if meta, ok := v.(h2ConnMeta); ok {
 			dc.rawConn = meta.rawConn
 		}
-		if c, ok := k.(*tls.Conn); ok {
-			dc.tlsConn = c
+		if c, ok := k.(net.Conn); ok {
+			dc.conn = c
 		}
 		conns = append(conns, dc)
 		s.h2Meta.Delete(k)
@@ -287,8 +314,8 @@ func (s *ProxyServer) closeDetachedH2Server(ln *connFeedListener, srv *http.Serv
 		if dc.rawConn != nil {
 			s.untrackConn(dc.rawConn)
 		}
-		if dc.tlsConn != nil {
-			_ = dc.tlsConn.Close()
+		if dc.conn != nil {
+			_ = dc.conn.Close()
 		}
 	}
 }

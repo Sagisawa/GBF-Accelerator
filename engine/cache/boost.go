@@ -94,6 +94,10 @@ const boostReadWorkers = 4
 func (m *Manager) DisableBoost() {
 	if m.residentPool != nil {
 		m.residentPool.Disable(0)
+		if m.residentPool.budget == nil && m.ramBudget != nil {
+			m.ramBudget.ResetResident(m.ramCache)
+		}
+		return
 	}
 	if m.ramBudget != nil {
 		m.ramBudget.ResetResident(m.ramCache)
@@ -110,11 +114,17 @@ func (m *Manager) DisableBoost() {
 // 4. Halts loading with state=partial if total configured RAM budget is exhausted.
 // 5. Cancels promptly at single-file boundaries when cancelCh is triggered.
 func (m *Manager) PrewarmBoostPoolWithProgress(fg ForegroundWaiter, progressCb func(p BoostProgress), cancelCh <-chan struct{}) BoostProgress {
+	workerGen := m.residentPool.StartGeneration()
+	return m.PrewarmBoostPoolWithGen(workerGen, fg, progressCb, cancelCh)
+}
+
+// PrewarmBoostPoolWithGen executes RAM Boost prewarming for a generation already
+// started via ResidentPool().StartGeneration(), allowing callers to serialize
+// start and disable transitions externally.
+func (m *Manager) PrewarmBoostPoolWithGen(workerGen uint64, fg ForegroundWaiter, progressCb func(p BoostProgress), cancelCh <-chan struct{}) BoostProgress {
 	m.mu.RLock()
 	base := m.cacheBase
 	m.mu.RUnlock()
-
-	workerGen := m.residentPool.StartGeneration()
 
 	var candidates []boostCandidate
 	var totalPayloadBytes int64

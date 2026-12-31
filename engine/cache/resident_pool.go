@@ -184,7 +184,11 @@ func (p *ResidentPool) ApplyTotalBudget(newTotal int64, slru *LRUCache) {
 	if p.enabled.Load() && newTotal < p.budget.ResidentBytes() {
 		p.generation.Add(1)
 		p.enabled.Store(false)
-		p.resetShardsAndBudgetLocked(slru)
+		for _, shard := range p.shards {
+			shard.clear()
+		}
+		p.budget.ResetResidentAndSetTotalBudget(newTotal, slru)
+		return
 	}
 	p.budget.SetTotalBudget(newTotal, slru)
 }
@@ -327,12 +331,7 @@ func (p *ResidentPool) Clear() {
 
 	p.generation.Add(1)
 	p.enabled.Store(false)
-	for _, shard := range p.shards {
-		shard.clear()
-	}
-	if p.budget != nil {
-		p.budget.ResetResident(nil)
-	}
+	p.resetShardsAndBudgetLocked(nil)
 }
 
 // Stats returns the total count of items and total payload bytes held in the resident pool.

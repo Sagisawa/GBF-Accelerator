@@ -122,6 +122,7 @@ type ControlServer struct {
 	componentDlMu         sync.Mutex
 	componentDlActive     bool
 	componentUninstalling bool
+	componentOpsInFlight  int
 	componentDlProgress   patcher.DownloadProgress
 	componentDlCancelFn   context.CancelFunc
 
@@ -1933,13 +1934,17 @@ func (c *ControlServer) handleCacheSlim(w http.ResponseWriter, req *http.Request
 }
 
 func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Request) {
-	taskID, cancelCh, ok := c.tryBeginCacheTask("boost")
+	c.cacheTaskMu.Lock()
+	taskID, cancelCh, ok := c.tryBeginCacheTaskLocked("boost")
 	if !ok {
+		c.cacheTaskMu.Unlock()
 		c.sendTaskConflict(w)
 		return
 	}
-
-	c.cacheTaskMu.Lock()
+	var workerGen uint64
+	if pool := c.cacheMgr.ResidentPool(); pool != nil {
+		workerGen = pool.StartGeneration()
+	}
 	c.boostProgress = cache.BoostProgress{State: cache.BoostStateLoading}
 	c.cacheTaskMu.Unlock()
 
@@ -1954,7 +1959,7 @@ func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Reques
 			c.finishCacheTask(taskID, "boost", finalStatus, finalCancelled, finalRes, "")
 		}()
 
-		res := c.cacheMgr.PrewarmBoostPoolWithProgress(c.stats, func(p cache.BoostProgress) {
+		res := c.cacheMgr.PrewarmBoostPoolWithGen(workerGen, c.stats, func(p cache.BoostProgress) {
 			c.cacheTaskMu.Lock()
 			if c.activeTaskID == taskID && c.boostProgress.State != cache.BoostStateDisabled {
 				c.boostProgress = p
@@ -1996,43 +2001,27 @@ func (c *ControlServer) handleCacheBoost(w http.ResponseWriter, req *http.Reques
 	})
 }
 
-func (c *ControlServer) shouldApplyBoostDisableLocked(cancelledTaskID string) bool {
-	// Update boost state unless a newer boost task has already taken ownership.
-	return !c.isBoosting || (cancelledTaskID != "" && c.activeTaskID == cancelledTaskID)
-}
-
 func (c *ControlServer) handleCacheBoostDisable(w http.ResponseWriter, req *http.Request) {
+	// Serialize DisableBoost with handleCacheBoost's StartGeneration under cacheTaskMu
+	// (lock order: cacheTaskMu -> ResidentPool.lifecycleMu -> RAMBudget.mu -> lruShard.mu)
+	// so start and disable transitions are strictly ordered without clobbering or stale state.
 	c.cacheTaskMu.Lock()
-	cancelledTaskID := ""
-	if c.isBoosting {
-		cancelledTaskID = c.activeTaskID
-		if c.cacheCancelCh != nil {
-			select {
-			case <-c.cacheCancelCh:
-			default:
-				close(c.cacheCancelCh)
-			}
+	if c.isBoosting && c.cacheCancelCh != nil {
+		select {
+		case <-c.cacheCancelCh:
+		default:
+			close(c.cacheCancelCh)
 		}
 	}
-	c.cacheTaskMu.Unlock()
-
 	c.cacheMgr.DisableBoost()
-
-	shouldUpdate := false
-	c.cacheTaskMu.Lock()
-	if c.shouldApplyBoostDisableLocked(cancelledTaskID) {
-		c.boostProgress = cache.BoostProgress{State: cache.BoostStateDisabled, Done: true}
-		c.lastBoostResult = c.boostProgress
-		shouldUpdate = true
-	}
+	c.boostProgress = cache.BoostProgress{State: cache.BoostStateDisabled, Done: true}
+	c.lastBoostResult = c.boostProgress
 	c.cacheTaskMu.Unlock()
 
-	if shouldUpdate {
-		c.broadcastEvent("boost_disabled", map[string]interface{}{
-			"state":          cache.BoostStateDisabled,
-			"resident_bytes": 0,
-		})
-	}
+	c.broadcastEvent("boost_disabled", map[string]interface{}{
+		"state":          cache.BoostStateDisabled,
+		"resident_bytes": 0,
+	})
 
 	c.stats.Log("INFO", "[CACHE-BOOST] RAM Boost closed, resident pool cleared and RAM budget returned")
 
