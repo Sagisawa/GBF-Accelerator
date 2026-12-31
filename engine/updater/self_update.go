@@ -466,7 +466,7 @@ func macBundleRoot(targetExe string) (string, error) {
 	sep := string(os.PathSeparator)
 	lower := strings.ToLower(filepath.Clean(targetExe))
 	marker := ".app" + sep
-	idx := strings.Index(lower, marker)
+	idx := strings.LastIndex(lower, marker)
 	if idx < 0 {
 		return "", fmt.Errorf("当前 macOS 程序路径不在 .app 包内，无法安全自动更新")
 	}

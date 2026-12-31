@@ -156,6 +156,13 @@ func verifyCertFile(caPath string) bool {
 	return false
 }
 
+func canTrustSettingsFallback(matchingSHAs []string, cleanSHA1 string) bool {
+	// security dump-trust-settings only outputs CommonName (no SHA-1), so when
+	// duplicate CAs share rootCAName (e.g., during rotation) CN matching cannot
+	// distinguish the old trusted CA from a newly imported untrusted CA.
+	return len(matchingSHAs) == 1 && matchingSHAs[0] == cleanSHA1
+}
+
 func isCAInstalled(sha1 string, caPath string) bool {
 	cleanSHA1 := strings.ToUpper(strings.TrimSpace(sha1))
 	if cleanSHA1 == "" {
@@ -190,6 +197,11 @@ func isCAInstalled(sha1 string, caPath string) bool {
 	}
 
 	// Verification path B: check explicit trust settings in user/admin domains
+	// only when a single matching CommonName exists so an old trusted CA cannot
+	// falsely validate a newly rotated untrusted CA before cleanup removes the old one.
+	if !canTrustSettingsFallback(shas, cleanSHA1) {
+		return false
+	}
 	return checkTrustSettings(rootCAName)
 }
 
